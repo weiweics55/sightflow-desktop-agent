@@ -1,8 +1,8 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react'
 import { t } from './i18n'
-import logoUrl from './assets/logo.png'
 import MemoryWindow from './MemoryWindow'
 import './index.css'
+import './linghu.css'
 
 interface LogEntry {
   time: string
@@ -33,41 +33,45 @@ interface BoxRegions {
   capturedAt: number
 }
 
-const APP_TYPE_LABELS: Record<AppType, string> = {
-  wechat: '微信',
-  wework: '企业微信',
-  dingtalk: '钉钉',
-  lark: '飞书 / Lark',
-  slack: 'Slack',
-  telegram: 'Telegram',
-  generic: '其他桌面应用'
+type OperationMode = 'auto' | 'assisted'
+
+const OPERATION_MODE_LABELS: Record<OperationMode, string> = {
+  assisted: '辅助模式',
+  auto: '自动模式'
 }
 
-const VLM_SUPPORTED_APPS: AppType[] = ['wechat', 'wework']
+type TaskType = 'add_friend' | 'send_message' | 'reply_message'
+type TaskStatus = 'pending' | 'executing' | 'retrying' | 'completed' | 'failed'
 
-function isVlmSupported(appType: AppType): boolean {
-  return VLM_SUPPORTED_APPS.includes(appType)
-}
-
-interface ProviderSchemaField {
-  type: 'string' | 'password' | 'select' | 'boolean'
-  title: string
-  default?: string | boolean
-  enum?: string[]
-}
-
-interface ProviderManifest {
-  apiVersion: 1
+interface TaskItemView {
   id: string
-  name: string
-  version: string
-  entry: string
-  capabilities: ['chat']
-  configSchema: {
-    type: 'object'
-    properties: Record<string, ProviderSchemaField>
-    required?: string[]
-  }
+  type: TaskType
+  status: TaskStatus
+  payload: { target?: string; message?: string }
+  lastError?: string
+  createdAt: number
+}
+
+const TASK_TYPE_LABELS: Record<TaskType, string> = {
+  add_friend: '加好友',
+  send_message: '主动咨询',
+  reply_message: '回复消息'
+}
+
+const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
+  pending: '待处理',
+  executing: '执行中',
+  retrying: '重试中',
+  completed: '已完成',
+  failed: '失败'
+}
+
+const TASK_STATUS_COLORS: Record<TaskStatus, string> = {
+  pending: '#94a3b8',
+  executing: 'var(--lh-blue)',
+  retrying: 'var(--lh-orange)',
+  completed: 'var(--lh-green)',
+  failed: 'var(--lh-red)'
 }
 
 interface InstalledProviderInfo {
@@ -134,6 +138,14 @@ interface AppSettings {
   }
   defaultCaptureStrategy: CaptureStrategy
   capture: Partial<Record<AppType, PerAppCapture>>
+  operationMode?: OperationMode
+  crm?: { baseUrl?: string; token?: string }
+  automation?: {
+    dailyAddLimit: number
+    addIntervalMin: number
+    replyDelaySec: number
+    safetyConfirm: boolean
+  }
 }
 
 const BUILTIN_PROVIDER_CATALOG: ProviderCatalogItem[] = [
@@ -178,48 +190,6 @@ const BUILTIN_PROVIDER_CATALOG: ProviderCatalogItem[] = [
   }
 ]
 
-const PlayIcon = () => (
-  <svg viewBox="0 0 24 24" fill="currentColor">
-    <path d="M8 5.14v14l11-7-11-7z" />
-  </svg>
-)
-
-const StopIcon = () => (
-  <svg viewBox="0 0 24 24" fill="currentColor">
-    <rect x="6" y="6" width="12" height="12" rx="2" />
-  </svg>
-)
-
-const GearIcon = () => (
-  <svg
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.8"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <circle cx="12" cy="12" r="3" />
-    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-  </svg>
-)
-
-// 工作记忆 — 时钟+轨迹点图标
-const MemoryIcon = (): React.JSX.Element => (
-  <svg
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.8"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <path d="M3 12a9 9 0 1 0 3-6.7" />
-    <path d="M3 4v5h5" />
-    <path d="M12 7v5l3 3" />
-  </svg>
-)
-
 const RefreshIcon = (): React.JSX.Element => (
   <svg
     viewBox="0 0 24 24"
@@ -238,16 +208,6 @@ const RefreshIcon = (): React.JSX.Element => (
 
 function App() {
   const windowKind = new URLSearchParams(window.location.search).get('window')
-  const [status, setStatus] = useState<EngineStatus>('idle')
-
-  // Sync UI status with engine state changes triggered out-of-band
-  // (e.g. remote OpenClaw start/pause via the local skill HTTP server).
-  useEffect(() => {
-    const cleanup = window.electron?.on('engine:state', (data: { status: 'running' | 'idle' }) => {
-      setStatus(data.status === 'running' ? 'running' : 'idle')
-    })
-    return cleanup
-  }, [])
 
   if (windowKind === 'settings') {
     return (
@@ -267,366 +227,655 @@ function App() {
     )
   }
 
+  return <DesktopApp />
+}
+
+// 灵狐微聊AI 桌面端主控（浅色，对照 界面UI/ 设计图）：登录 → 主页 → 设置弹层
+function DesktopApp(): React.JSX.Element {
+  const [loggedIn, setLoggedIn] = useState(false)
+  const [account, setAccount] = useState('')
+
   return (
-    <div className="app">
-      <header className="app-header">
-        <img src={logoUrl} alt="SightFlow" className="app-logo" />
-      </header>
-
-      <div className="app-content">
-        <ControlPanel status={status} setStatus={setStatus} />
+    <div className="lh-root">
+      <div className="lh-window-card">
+        {loggedIn ? (
+          <MainView account={account} />
+        ) : (
+          <LoginView
+            onLogin={(acc) => {
+              setAccount(acc)
+              setLoggedIn(true)
+            }}
+          />
+        )}
       </div>
-
-      <BottomBar status={status} setStatus={setStatus} />
-
-      <Toast />
+      <LhToast />
     </div>
   )
 }
 
-function ControlPanel({
-  status,
-  setStatus
-}: {
-  status: EngineStatus
-  setStatus: (s: EngineStatus) => void
-}) {
-  const [logs, setLogs] = useState<LogEntry[]>([])
-  const logRef = useRef<HTMLDivElement>(null)
+const APP_VERSION = 'v1.0.0'
+const APP_BUILD = '2026.06.23'
 
-  // 首屏目标应用 + 框选状态：直接读 / 写 settings，让用户上手第一步就能完成。
-  const [appType, setAppType] = useState<AppType>('wechat')
-  const [regions, setRegions] = useState<BoxRegions | null>(null)
-  const [openingWizard, setOpeningWizard] = useState(false)
+const LogoMark = ({ size = 40 }: { size?: number }): React.JSX.Element => (
+  <svg width={size * 0.46} height={size * 0.46} viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2">
+    <rect x="3" y="3" width="18" height="18" rx="3" />
+    <path d="M3 3l18 18M21 3L3 21" />
+  </svg>
+)
 
-  const reloadRegionsForApp = useCallback(async (type: AppType) => {
-    const r = (await window.electron?.invoke('capture:getRegions', type)) as BoxRegions | null
-    setRegions(r ?? null)
-  }, [])
+function LoginView({ onLogin }: { onLogin: (account: string) => void }): React.JSX.Element {
+  const [account, setAccount] = useState('sales_demo')
+  const [password, setPassword] = useState('')
+  const [busy, setBusy] = useState(false)
 
-  // 初次加载：读出当前 appType + 对应的框选区域
-  useEffect(() => {
-    void (async () => {
-      const settings = (await window.electron?.invoke('settings:getAll')) as
-        | AppSettings
-        | undefined
-      const initial = settings?.appType || 'wechat'
-      setAppType(initial)
-      await reloadRegionsForApp(initial)
-    })()
-  }, [reloadRegionsForApp])
-
-  // 监听 main 进程的"区域已更新"事件——比如向导刚跑完
-  useEffect(() => {
-    const cleanup = window.electron?.on(
-      'capture:regions-updated',
-      (data: { appType: AppType; regions: BoxRegions | null }) => {
-        if (data.appType === appType) setRegions(data.regions)
-      }
-    )
-    return cleanup
-  }, [appType])
-
-  const handleAppTypeChange = useCallback(
-    async (next: AppType) => {
-      if (status === 'running') return
-      setAppType(next)
-      await window.electron?.invoke('settings:set', { appType: next })
-      await window.electron?.invoke('engine:updateConfig', {
-        ...((await window.electron?.invoke('settings:getAll')) as AppSettings),
-        appType: next
-      })
-      await reloadRegionsForApp(next)
-    },
-    [reloadRegionsForApp, status]
-  )
-
-  const handleOpenWizard = useCallback(async () => {
-    if (status === 'running') return
-    setOpeningWizard(true)
-    try {
-      const result = (await window.electron?.invoke('capture:openSetupWizard', {
-        appType
-      })) as { success: boolean; reason?: string; regions?: BoxRegions } | undefined
-      if (result?.success && result.regions) {
-        setRegions(result.regions)
-        showToast('已保存框选区域', 'success')
-      } else if (result?.reason === 'cancelled' || result?.reason === 'closed') {
-        showToast('框选已取消', 'error')
-      } else {
-        showToast('框选失败', 'error')
-      }
-    } finally {
-      setOpeningWizard(false)
+  const handleLogin = useCallback(async () => {
+    if (!account.trim()) {
+      showToast('请输入销售账号', 'error')
+      return
     }
-  }, [appType, status])
+    setBusy(true)
+    try {
+      // CRM 为 Mock：登录仅做本地校验 + 记录账号，不做真实鉴权。
+      await window.electron?.invoke('settings:set', { crm: { token: account.trim() } })
+      onLogin(account.trim())
+    } finally {
+      setBusy(false)
+    }
+  }, [account, onLogin])
+
+  return (
+    <div className="lh-login">
+      <div className="lh-login-top lh-drag">
+        <div className="lh-mini-logo">
+          <LogoMark size={44} />
+        </div>
+        <div className="lh-no-drag">
+          <h3>灵狐微聊AI</h3>
+          <p>桌面客户端</p>
+        </div>
+        <div style={{ marginLeft: 'auto' }} className="lh-no-drag">
+          <button className="lh-winbtn close" onClick={() => window.electron?.invoke('window:close')}>
+            <CloseGlyph />
+          </button>
+        </div>
+      </div>
+
+      <div className="lh-login-hero">
+        <div className="lh-logo">
+          <LogoMark size={84} />
+        </div>
+        <h1>灵狐微聊AI</h1>
+        <p>关联灵狐SaaS销售账号登录</p>
+      </div>
+
+      <div className="lh-login-form">
+        <div>
+          <label className="lh-label">销售账号</label>
+          <input
+            className="lh-input"
+            value={account}
+            onChange={(e) => setAccount(e.target.value)}
+            placeholder="销售账号"
+            disabled={busy}
+          />
+        </div>
+        <div>
+          <label className="lh-label">登录密码</label>
+          <input
+            className="lh-input"
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="登录密码"
+            disabled={busy}
+            onKeyDown={(e) => e.key === 'Enter' && handleLogin()}
+          />
+        </div>
+        <button
+          className="lh-btn lh-btn-primary"
+          style={{ height: 54, marginTop: 14 }}
+          onClick={handleLogin}
+          disabled={busy}
+        >
+          {busy ? '登 录 中...' : '登  录'}
+        </button>
+      </div>
+
+      <div className="lh-login-footer">
+        灵狐微聊AI Desktop {APP_VERSION} · Build {APP_BUILD}
+      </div>
+    </div>
+  )
+}
+
+interface StatsView {
+  todayChat: number
+  todayAddFriend: number
+  pendingReply: number
+  addFriendLimit: number
+  running: boolean
+  mode: OperationMode
+}
+
+function MainView({ account }: { account: string }): React.JSX.Element {
+  const [status, setStatus] = useState<EngineStatus>('idle')
+  const [mode, setMode] = useState<OperationMode>('assisted')
+  const [logs, setLogs] = useState<LogEntry[]>([])
+  const [stats, setStats] = useState<StatsView>({
+    todayChat: 0,
+    todayAddFriend: 0,
+    pendingReply: 0,
+    addFriendLimit: 20,
+    running: false,
+    mode: 'assisted'
+  })
+  const [showSettings, setShowSettings] = useState(false)
+  const [safetyConfirm, setSafetyConfirm] = useState(true)
+  const logRef = useRef<HTMLDivElement>(null)
 
   const addLog = useCallback((type: LogEntry['type'], content: string) => {
     const time = new Date().toLocaleTimeString('en-US', { hour12: false })
-    setLogs((prev) => [...prev.slice(-99), { time, type, content }])
+    setLogs((prev) => [...prev.slice(-199), { time, type, content }])
   }, [])
 
+  // 初次加载：模式 + 安全确认（目标应用固定为微信）
   useEffect(() => {
-    if (logRef.current) {
-      logRef.current.scrollTop = logRef.current.scrollHeight
+    void (async () => {
+      const settings = (await window.electron?.invoke('settings:getAll')) as AppSettings | undefined
+      setMode(settings?.operationMode || 'assisted')
+      setSafetyConfirm(settings?.automation?.safetyConfirm !== false)
+      // 目标应用固定为微信
+      if (settings?.appType !== 'wechat') {
+        await window.electron?.invoke('settings:set', { appType: 'wechat' })
+      }
+      addLog('reply', '灵狐微聊AI 已启动 v1.0')
+      addLog('thinking', `当前模式：${settings?.operationMode === 'auto' ? '自动' : '辅助'} · 等待启动`)
+    })()
+  }, [addLog])
+
+  // 引擎日志 + 状态 + 统计轮询
+  useEffect(() => {
+    const off1 = window.electron?.on('engine:log', (data: { type: string; content: string }) => {
+      addLog(data.type as LogEntry['type'], data.content)
+      if (data.type === 'error' && data.content.includes('引擎无法启动')) setStatus('error')
+    })
+    const off2 = window.electron?.on('engine:state', (data: { status: 'running' | 'idle' }) => {
+      setStatus(data.status === 'running' ? 'running' : 'idle')
+    })
+    const pull = async (): Promise<void> => {
+      const s = (await window.electron?.invoke('stats:get')) as StatsView | undefined
+      if (s) setStats(s)
     }
+    void pull()
+    const id = window.setInterval(() => void pull(), 3000)
+    return () => {
+      off1?.()
+      off2?.()
+      window.clearInterval(id)
+    }
+  }, [addLog])
+
+  useEffect(() => {
+    if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight
   }, [logs])
 
-  useEffect(() => {
-    const cleanup = window.electron?.on('engine:log', (data: { type: string; content: string }) => {
-      addLog(data.type as LogEntry['type'], data.content)
+  const handleModeChange = useCallback(
+    async (next: OperationMode) => {
+      if (status === 'running' || next === mode) return
+      setMode(next)
+      await window.electron?.invoke('mode:set', next)
+      showToast(`已切换：${OPERATION_MODE_LABELS[next]}`, 'success')
+      addLog(
+        'thinking',
+        next === 'assisted' ? '切换至：辅助模式（AI生成建议，手动发送）' : '切换至：自动模式（全自动任务编排）'
+      )
+    },
+    [status, mode, addLog]
+  )
 
-      if (data.type === 'error' && data.content.includes('引擎无法启动')) {
-        setStatus('error')
-      }
-    })
-    return cleanup
-  }, [addLog, setStatus])
+  const handleStartStop = useCallback(async () => {
+    if (status === 'running') {
+      await window.electron?.invoke('engine:stop')
+      setStatus('idle')
+      showToast('已停止', 'success')
+      return
+    }
+    const settings = (await window.electron?.invoke('settings:getAll')) as AppSettings | undefined
+    if (!settings?.vision?.apiKey) {
+      showToast('请先配置视觉接口密钥', 'error')
+      await window.electron?.invoke('settings:open')
+      return
+    }
+    if (mode === 'auto' && safetyConfirm && !window.confirm('确认启动自动模式？将自动操作微信。')) {
+      return
+    }
+    const result = await window.electron?.invoke('engine:start', settings)
+    if (result?.success) {
+      setStatus('running')
+      showToast('已启动', 'success')
+    } else {
+      setStatus('error')
+      showToast(result?.error || '启动失败', 'error')
+    }
+  }, [status, mode, safetyConfirm])
 
-  const statusLabel =
-    status === 'running'
-      ? t('status.running')
-      : status === 'error'
-        ? t('status.error')
-        : t('status.idle')
-
-  const isVlm = isVlmSupported(appType)
-  const captureReady = isVlm || regions !== null
+  const statusText = status === 'running' ? '运行中' : status === 'error' ? '已停止' : '等待中'
+  const statusColor = status === 'running' ? 'var(--lh-green)' : status === 'error' ? 'var(--lh-red)' : 'var(--lh-orange)'
+  const avatarLetter = (account || '灵').slice(0, 1).toUpperCase()
+  const recentIdx = logs.length - 1
 
   return (
-    <div className="fade-in">
-      <div className={`status-indicator ${status}`}>
-        <div className={`status-dot ${status}`} />
-        <span className="status-text">{statusLabel}</span>
+    <div className="lh-main">
+      {/* 头部 */}
+      <div className="lh-header lh-drag">
+        <div className="lh-avatar">
+          {avatarLetter}
+          <span className="lh-status-dot" style={{ background: statusColor }} />
+        </div>
+        <div className="lh-header-text">
+          <div className="lh-sub">灵狐微聊AI</div>
+          <div className="lh-title">{statusText}</div>
+        </div>
+        <div className="lh-winbtns lh-no-drag">
+          <button className="lh-winbtn" onClick={() => window.electron?.invoke('window:minimize')}>
+            <MinGlyph />
+          </button>
+          <button className="lh-winbtn close" onClick={() => window.electron?.invoke('window:close')}>
+            <CloseGlyph />
+          </button>
+        </div>
       </div>
 
-      <TargetAppQuickCard
-        appType={appType}
-        regions={regions}
-        captureReady={captureReady}
-        isVlm={isVlm}
-        openingWizard={openingWizard}
-        running={status === 'running'}
-        onAppTypeChange={handleAppTypeChange}
-        onOpenWizard={handleOpenWizard}
-      />
+      {/* 统计卡 */}
+      <div className="lh-stats">
+        <StatCard value={stats.todayChat} label="今日沟通" color="var(--lh-blue)" />
+        <StatCard value={stats.todayAddFriend} label="添加好友" color="var(--lh-orange)" />
+        <StatCard value={stats.pendingReply} label="待回复" color="var(--lh-red)" />
+        <StatCard
+          value={`${stats.todayAddFriend}/${stats.addFriendLimit}`}
+          label="好友上限"
+          color="var(--lh-green)"
+        />
+      </div>
 
-      <div className="card">
-        <div className="card-title">{t('control.log')}</div>
-        <div className="message-log" ref={logRef}>
+      {/* 模式切换 */}
+      <div className="lh-segment">
+        {(['auto', 'assisted'] as OperationMode[]).map((m) => (
+          <button
+            key={m}
+            className={mode === m ? 'active' : ''}
+            onClick={() => handleModeChange(m)}
+            disabled={status === 'running'}
+          >
+            {OPERATION_MODE_LABELS[m]}
+          </button>
+        ))}
+      </div>
+
+      {/* 运行日志 */}
+      <div className="lh-log">
+        <div className="lh-log-head">
+          <span className="lh-log-title">运行日志</span>
+          <span className="lh-log-meta">
+            <span>共 {logs.length} 条</span>
+            <button className="lh-log-clear" onClick={() => setLogs([])}>
+              清空
+            </button>
+          </span>
+        </div>
+        <div className="lh-log-body" ref={logRef}>
           {logs.length === 0 ? (
-            <div className="message-log-empty">{t('control.log.empty')}</div>
+            <div className="lh-log-empty">暂无日志</div>
           ) : (
             logs.map((entry, i) => (
-              <div className="log-entry" key={i}>
-                <span className="log-time">{entry.time}</span>
-                <span className={`log-type ${entry.type}`}>
-                  {t(`control.log.${entry.type}` as never)}
-                </span>
-                <span>{entry.content}</span>
+              <div
+                className={`lh-log-row type-${entry.type} ${i === recentIdx ? 'recent' : ''}`}
+                key={i}
+              >
+                <span className="lh-log-time">{entry.time}</span>
+                <span className="lh-log-text">{entry.content}</span>
               </div>
             ))
           )}
+        </div>
+      </div>
+
+      {/* 底部操作 */}
+      <div className="lh-bottom">
+        <button
+          className={`lh-btn lh-btn-primary lh-btn-start ${status === 'running' ? 'running' : ''}`}
+          onClick={handleStartStop}
+        >
+          {status === 'running' ? <StopGlyph /> : <PlayGlyph />}
+          {status === 'running' ? '停 止' : '启 动'}
+        </button>
+        <button className="lh-btn lh-btn-ghost lh-btn-settings" onClick={() => setShowSettings(true)}>
+          <GearGlyph />
+          设置
+        </button>
+      </div>
+
+      {showSettings && (
+        <SettingsSheet
+          onClose={() => setShowSettings(false)}
+          onSafetyConfirmChange={setSafetyConfirm}
+        />
+      )}
+    </div>
+  )
+}
+
+function StatCard({
+  value,
+  label,
+  color
+}: {
+  value: number | string
+  label: string
+  color: string
+}): React.JSX.Element {
+  return (
+    <div className="lh-stat">
+      <div className="lh-stat-num" style={{ color }}>
+        {value}
+      </div>
+      <div className="lh-stat-label">{label}</div>
+    </div>
+  )
+}
+
+function SettingsSheet({
+  onClose,
+  onSafetyConfirmChange
+}: {
+  onClose: () => void
+  onSafetyConfirmChange: (v: boolean) => void
+}): React.JSX.Element {
+  const [dailyAddLimit, setDailyAddLimit] = useState(20)
+  const [addIntervalMin, setAddIntervalMin] = useState(10)
+  const [replyDelaySec, setReplyDelaySec] = useState(3)
+  const [safety, setSafety] = useState(true)
+
+  // 手动任务
+  const [tasks, setTasks] = useState<TaskItemView[]>([])
+  const [taskType, setTaskType] = useState<'add_friend' | 'send_message'>('add_friend')
+  const [target, setTarget] = useState('')
+  const [taskMessage, setTaskMessage] = useState('')
+  const [enqueuing, setEnqueuing] = useState(false)
+
+  useEffect(() => {
+    void (async () => {
+      const settings = (await window.electron?.invoke('settings:getAll')) as AppSettings | undefined
+      const a = settings?.automation
+      if (a) {
+        setDailyAddLimit(a.dailyAddLimit ?? 20)
+        setAddIntervalMin(a.addIntervalMin ?? 10)
+        setReplyDelaySec(a.replyDelaySec ?? 3)
+        setSafety(a.safetyConfirm !== false)
+      }
+    })()
+  }, [])
+
+  const reloadTasks = useCallback(async () => {
+    const list = (await window.electron?.invoke('task:list')) as TaskItemView[] | undefined
+    setTasks(list ?? [])
+  }, [])
+
+  useEffect(() => {
+    void reloadTasks()
+    const id = window.setInterval(() => void reloadTasks(), 3000)
+    return () => window.clearInterval(id)
+  }, [reloadTasks])
+
+  const handleEnqueue = useCallback(async () => {
+    if (!target.trim()) return
+    if (taskType === 'send_message' && !taskMessage.trim()) {
+      showToast('主动咨询需填写消息内容', 'error')
+      return
+    }
+    setEnqueuing(true)
+    try {
+      const payload =
+        taskType === 'add_friend'
+          ? { target: target.trim() }
+          : { target: target.trim(), message: taskMessage.trim() }
+      const r = (await window.electron?.invoke('task:enqueue', { type: taskType, payload })) as
+        | { success: boolean; error?: string }
+        | undefined
+      if (r?.success) {
+        showToast('任务已入队', 'success')
+        setTarget('')
+        setTaskMessage('')
+        void reloadTasks()
+      } else {
+        showToast(r?.error || '入队失败', 'error')
+      }
+    } finally {
+      setEnqueuing(false)
+    }
+  }, [taskType, target, taskMessage, reloadTasks])
+
+  const handleRetry = useCallback(
+    async (id: string) => {
+      await window.electron?.invoke('task:retry', id)
+      void reloadTasks()
+    },
+    [reloadTasks]
+  )
+
+  const handleSave = useCallback(async () => {
+    await window.electron?.invoke('settings:set', {
+      appType: 'wechat', // 目标应用固定为微信
+      automation: { dailyAddLimit, addIntervalMin, replyDelaySec, safetyConfirm: safety }
+    })
+    onSafetyConfirmChange(safety)
+    showToast('设置已保存', 'success')
+    onClose()
+  }, [dailyAddLimit, addIntervalMin, replyDelaySec, safety, onClose, onSafetyConfirmChange])
+
+  return (
+    <div className="lh-sheet-mask" onClick={onClose}>
+      <div className="lh-sheet" onClick={(e) => e.stopPropagation()}>
+        <h2>⚙ 设置</h2>
+
+        <div className="lh-field">
+          <div className="lh-field-title">手动任务</div>
+          <div className="lh-field-hint">手动添加好友或主动咨询，加入任务队列执行</div>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+            <select
+              className="lh-input"
+              style={{ flex: '0 0 110px' }}
+              value={taskType}
+              onChange={(e) => setTaskType(e.target.value as 'add_friend' | 'send_message')}
+              disabled={enqueuing}
+            >
+              <option value="add_friend">加好友</option>
+              <option value="send_message">主动咨询</option>
+            </select>
+            <input
+              className="lh-input"
+              style={{ flex: 1 }}
+              value={target}
+              onChange={(e) => setTarget(e.target.value)}
+              placeholder="目标（微信号/手机号/备注名）"
+              disabled={enqueuing}
+            />
+          </div>
+          {taskType === 'send_message' && (
+            <input
+              className="lh-input"
+              style={{ marginBottom: 8 }}
+              value={taskMessage}
+              onChange={(e) => setTaskMessage(e.target.value)}
+              placeholder="咨询话术内容"
+              disabled={enqueuing}
+            />
+          )}
+          <button
+            className="lh-btn lh-btn-primary"
+            style={{ width: '100%' }}
+            onClick={handleEnqueue}
+            disabled={!target.trim() || enqueuing}
+          >
+            {enqueuing ? '入队中...' : '加入任务队列'}
+          </button>
+
+          {tasks.length > 0 && (
+            <div style={{ marginTop: 12, maxHeight: 168, overflowY: 'auto' }}>
+              {tasks.slice(0, 30).map((task) => (
+                <div className="lh-task-row" key={task.id} title={task.lastError || ''}>
+                  <span
+                    className="lh-task-dot"
+                    style={{ background: TASK_STATUS_COLORS[task.status] }}
+                  />
+                  <span style={{ flex: '0 0 56px' }}>{TASK_TYPE_LABELS[task.type]}</span>
+                  <span
+                    style={{
+                      flex: 1,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap'
+                    }}
+                  >
+                    {task.payload?.target || task.payload?.message || '—'}
+                  </span>
+                  <span style={{ color: TASK_STATUS_COLORS[task.status] }}>
+                    {TASK_STATUS_LABELS[task.status]}
+                  </span>
+                  {task.status === 'failed' && (
+                    <button className="lh-task-retry" onClick={() => handleRetry(task.id)}>
+                      重试
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="lh-field">
+          <div className="lh-field-title">单日好友添加上限</div>
+          <div className="lh-field-hint">5~30人/天，默认20，防止触发微信风控</div>
+          <div className="lh-slider-wrap">
+            <input
+              className="lh-slider"
+              type="range"
+              min={5}
+              max={30}
+              value={dailyAddLimit}
+              onChange={(e) => setDailyAddLimit(Number(e.target.value))}
+            />
+            <span className="lh-slider-val">{dailyAddLimit}</span>
+          </div>
+          <div className="lh-slider-ticks">
+            {[5, 10, 15, 20, 25, 30].map((n) => (
+              <span key={n}>{n}</span>
+            ))}
+          </div>
+        </div>
+
+        <div className="lh-field">
+          <div className="lh-field-title">添加好友间隔</div>
+          <div className="lh-field-hint">两次添加之间的等待时间，模拟真人操作节奏</div>
+          <div className="lh-row" style={{ justifyContent: 'flex-start', gap: 14 }}>
+            <input
+              className="lh-num"
+              type="number"
+              value={addIntervalMin}
+              onChange={(e) => setAddIntervalMin(Number(e.target.value))}
+            />
+            <span className="lh-unit">分钟</span>
+          </div>
+        </div>
+
+        <div className="lh-field">
+          <div className="lh-field-title">消息回复延迟</div>
+          <div className="lh-field-hint">收到消息后延迟回复，模拟真人阅读时间</div>
+          <div className="lh-row" style={{ justifyContent: 'flex-start', gap: 14 }}>
+            <input
+              className="lh-num"
+              type="number"
+              value={replyDelaySec}
+              onChange={(e) => setReplyDelaySec(Number(e.target.value))}
+            />
+            <span className="lh-unit">秒</span>
+          </div>
+        </div>
+
+        <div className="lh-field">
+          <div className="lh-row">
+            <div>
+              <div className="lh-field-title">启动安全确认</div>
+              <div className="lh-field-hint" style={{ marginBottom: 0 }}>
+                自动模式启动前弹出确认提示
+              </div>
+            </div>
+            <button
+              className={`lh-switch ${safety ? 'on' : ''}`}
+              onClick={() => setSafety((v) => !v)}
+              aria-label="启动安全确认"
+            />
+          </div>
+        </div>
+
+        <div className="lh-sheet-actions">
+          <button className="lh-btn lh-btn-primary" onClick={handleSave}>
+            保存设置
+          </button>
+          <button className="lh-btn lh-btn-text" onClick={onClose}>
+            取消
+          </button>
         </div>
       </div>
     </div>
   )
 }
 
-interface TargetAppQuickCardProps {
-  appType: AppType
-  regions: BoxRegions | null
-  captureReady: boolean
-  isVlm: boolean
-  openingWizard: boolean
-  running: boolean
-  onAppTypeChange: (t: AppType) => void
-  onOpenWizard: () => void
+// 浅色主题 Toast（仅主窗口；设置/记忆窗口仍用深色 Toast）
+function LhToast(): React.JSX.Element {
+  const [visible, setVisible] = useState(false)
+  const [message, setMessage] = useState('')
+  const [type, setType] = useState<'success' | 'error'>('success')
+  const timerRef = useRef<number | undefined>(undefined)
+
+  _showToast = useCallback((msg: string, ty: 'success' | 'error') => {
+    setMessage(msg)
+    setType(ty)
+    setVisible(true)
+    if (timerRef.current) clearTimeout(timerRef.current)
+    timerRef.current = window.setTimeout(() => setVisible(false), 2500)
+  }, [])
+
+  return <div className={`lh-toast ${type} ${visible ? 'show' : ''}`}>{message}</div>
 }
 
-// 首屏的"目标应用 + 框选"快捷卡片：让新用户开箱即用，不用先翻设置。
-function TargetAppQuickCard({
-  appType,
-  regions,
-  captureReady,
-  isVlm,
-  openingWizard,
-  running,
-  onAppTypeChange,
-  onOpenWizard
-}: TargetAppQuickCardProps): React.JSX.Element {
-  const statusText = isVlm
-    ? '自动识别（VLM）'
-    : regions
-      ? '已框选 3 / 3 个区域'
-      : '尚未框选'
-
-  return (
-    <div className="card" style={{ marginBottom: 12 }}>
-      <div className="card-title">目标应用</div>
-
-      <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-        <select
-          className="form-input"
-          value={appType}
-          onChange={(e) => onAppTypeChange(e.target.value as AppType)}
-          disabled={running || openingWizard}
-          style={{ flex: 1 }}
-        >
-          {(Object.keys(APP_TYPE_LABELS) as AppType[]).map((type) => (
-            <option key={type} value={type}>
-              {APP_TYPE_LABELS[type]}
-              {!isVlmSupported(type) ? '（框选）' : ''}
-            </option>
-          ))}
-        </select>
-
-        {!isVlm && (
-          <button
-            className="btn btn-primary"
-            onClick={onOpenWizard}
-            disabled={running || openingWizard}
-            style={{
-              whiteSpace: 'nowrap',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6
-            }}
-          >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden
-            >
-              {regions ? (
-                // 重新框选 — 旋转刷新图标
-                <>
-                  <path d="M21 12a9 9 0 1 1-3-6.7" />
-                  <path d="M21 4v5h-5" />
-                </>
-              ) : (
-                // 开始框选 — 矩形 + 十字
-                <>
-                  <rect x="3" y="3" width="18" height="18" rx="2" />
-                  <line x1="12" y1="8" x2="12" y2="16" />
-                  <line x1="8" y1="12" x2="16" y2="12" />
-                </>
-              )}
-            </svg>
-            {openingWizard ? '打开中...' : regions ? '重新框选' : '开始框选'}
-          </button>
-        )}
-      </div>
-
-      <div
-        className="form-hint"
-        style={{
-          marginTop: 10,
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          color: captureReady ? '#94a3b8' : '#fbbf24'
-        }}
-      >
-        <span
-          style={{
-            display: 'inline-block',
-            width: 8,
-            height: 8,
-            borderRadius: 999,
-            background: captureReady ? '#34d399' : '#fbbf24'
-          }}
-        />
-        {statusText}
-        {!isVlm && !regions ? '：点右侧按钮先把 3 个关键区域圈出来' : ''}
-      </div>
-    </div>
-  )
-}
-
-function BottomBar({
-  status,
-  setStatus
-}: {
-  status: EngineStatus
-  setStatus: (s: EngineStatus) => void
-}) {
-  const handleStart = useCallback(async () => {
-    const settings = (await window.electron?.invoke('settings:getAll')) as AppSettings | undefined
-    if (!settings?.vision?.apiKey) {
-      showToast(t('control.start.novisionkey'), 'error')
-      return
-    }
-    // 没装自定义 provider → 走内置 doubao（getInstalled 会返回 isBuiltinDefault: true）
-    const providerInfo = (await window.electron?.invoke('provider:getInstalled')) as {
-      manifest: ProviderManifest | null
-      isBuiltinDefault?: boolean
-    }
-    // doubao 默认共享视觉密钥，required 已剥离 apiKey
-    const required = providerInfo?.manifest?.configSchema?.required || []
-    const missing = required.find((key) => {
-      const value = settings.chatProvider.config?.[key]
-      return value === undefined || value === null || value === ''
-    })
-    if (missing) {
-      showToast(`${t('control.start.missingProviderField')}: ${missing}`, 'error')
-      return
-    }
-
-    const result = await window.electron?.invoke('engine:start', settings)
-    if (result?.success) {
-      setStatus('running')
-      showToast(t('toast.engineStarted'), 'success')
-    } else {
-      setStatus('error')
-      showToast(result?.error || t('toast.startFailed'), 'error')
-    }
-  }, [setStatus])
-
-  const handleStop = useCallback(async () => {
-    await window.electron?.invoke('engine:stop')
-    setStatus('idle')
-    showToast(t('toast.engineStopped'), 'success')
-  }, [setStatus])
-
-  const running = status === 'running'
-
-  return (
-    <div className="bottom-bar">
-      {running ? (
-        <button className="bottom-btn bottom-btn-stop" onClick={handleStop}>
-          <StopIcon />
-          {t('control.stop')}
-        </button>
-      ) : (
-        <button className="bottom-btn bottom-btn-play" onClick={handleStart}>
-          <PlayIcon />
-          {t('control.start')}
-        </button>
-      )}
-      <button
-        className="bottom-btn bottom-btn-settings"
-        onClick={() => window.electron?.invoke('memory:open')}
-        title="工作记忆"
-      >
-        <MemoryIcon />
-      </button>
-      <button
-        className="bottom-btn bottom-btn-settings"
-        onClick={() => window.electron?.invoke('settings:open')}
-        title="设置"
-      >
-        <GearIcon />
-      </button>
-    </div>
-  )
-}
+const PlayGlyph = (): React.JSX.Element => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+    <path d="M8 5.14v14l11-7-11-7z" />
+  </svg>
+)
+const StopGlyph = (): React.JSX.Element => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+    <rect x="6" y="6" width="12" height="12" rx="2" />
+  </svg>
+)
+const GearGlyph = (): React.JSX.Element => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+    <circle cx="12" cy="12" r="3" />
+    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+  </svg>
+)
+const MinGlyph = (): React.JSX.Element => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+    <rect x="5" y="5" width="14" height="14" rx="2" />
+  </svg>
+)
+const CloseGlyph = (): React.JSX.Element => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+    <path d="M6 6l12 12M18 6L6 18" />
+  </svg>
+)
 
 function SettingsWindow(): React.JSX.Element {
   const [section, setSection] = useState<SettingsSection>('base')
@@ -635,8 +884,10 @@ function SettingsWindow(): React.JSX.Element {
     <div className="settings-shell">
       <aside className="settings-sidebar">
         <div className="settings-sidebar-brand">
-          <img src={logoUrl} alt="SightFlow" className="app-logo" />
-          <span>设置</span>
+          <span className="lh-brand-badge">
+            <LogoMark size={30} />
+          </span>
+          <span>灵狐微聊AI</span>
         </div>
         <button
           className={`settings-nav-item ${section === 'base' ? 'active' : ''}`}

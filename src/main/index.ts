@@ -3,6 +3,7 @@ import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { checkAndRequestPermissions } from './permission'
+import { getInputSimulator } from '../core/rpa/input-simulator'
 import Store from 'electron-store'
 import { AIClient } from '../core/ai-client'
 import { DesktopDevice } from '../core/device'
@@ -41,6 +42,12 @@ import {
 import { TraceStepInput } from '../core/trace/trace-types'
 import { ExperienceStore, NewExperienceCard } from '../core/memory/experience-store'
 import { induceCardsFromSession } from '../core/memory/learn-from-session'
+import { TaskStore } from '../core/tasks/task-store'
+import { TaskScheduler } from '../core/tasks/task-scheduler'
+import { TaskExecutor } from '../core/tasks/task-executor'
+import { createTask, TaskPriority, TaskType, TaskPayload } from '../core/tasks/task-types'
+import { Orchestrator, OperationMode } from '../core/orchestrator'
+import { createCrmClient } from '../core/crm'
 const StoreClass = typeof Store === 'function' ? Store : ((Store as any).default as typeof Store)
 
 const FIXED_ARK_MODEL = 'doubao-seed-2-0-lite-260215'
@@ -66,6 +73,17 @@ interface AppSettings {
   defaultCaptureStrategy: CaptureStrategy
   // 每个 appType 独立保存的策略 + 框选区域
   capture: Partial<Record<AppType, PerAppCapture>>
+  // 运行模式：auto = 全自动任务编排；assisted = 监控+回复循环（默认）
+  operationMode: OperationMode
+  // CRM 后端配置（留空走本地 Mock）
+  crm: { baseUrl?: string; token?: string }
+  // 自动化运营参数（对应设计图「设置」面板）
+  automation: {
+    dailyAddLimit: number // 单日好友添加上限 5~30
+    addIntervalMin: number // 添加好友间隔（分钟）
+    replyDelaySec: number // 消息回复延迟（秒）
+    safetyConfirm: boolean // 自动模式启动前弹确认
+  }
 }
 
 type ProviderConfigFieldType = 'text' | 'password' | 'url' | 'select' | 'textarea'
@@ -115,8 +133,8 @@ type ProviderHubManifest = {
   configSchema?: unknown
 }
 
-const DEFAULT_PROVIDER_HUB_URL =
-  process.env.SIGHTFLOW_PROVIDER_HUB_URL || 'https://sightflow.dev/provider-hub.json'
+// 默认不连接任何远端智能体仓库（仅内置 doubao）。如需自建仓库，用环境变量覆盖。
+const DEFAULT_PROVIDER_HUB_URL = process.env.LINGHU_PROVIDER_HUB_URL || ''
 const PROVIDER_HUB_CACHE_KEY = 'providerHubCache'
 
 const settingsStore = new StoreClass({
@@ -131,18 +149,76 @@ const settingsStore = new StoreClass({
       config: {}
     },
     defaultCaptureStrategy: 'auto',
-    capture: {}
+    capture: {},
+    operationMode: 'assisted',
+    crm: {},
+    automation: {
+      dailyAddLimit: 20,
+      addIntervalMin: 10,
+      replyDelaySec: 3,
+      safetyConfirm: true
+    }
   }
 })
 
 let runtime: RuntimeHost<ReturnType<typeof createInitialGenericChannelState>> | null = null
 let runtimeDevice: DesktopDevice | null = null
+let orchestrator: Orchestrator | null = null
 let settingsWindow: BrowserWindow | null = null
 let memoryWindow: BrowserWindow | null = null
 
 // ── 工作记忆（work-trace + 经验卡片）单例，首次使用时初始化 ──
 let traceRecorderInstance: TraceRecorder | null = null
 let experienceStoreInstance: ExperienceStore | null = null
+
+// ── 任务调度（持久化队列 + 崩溃恢复）单例 ──
+let taskStoreInstance: TaskStore | null = null
+let taskSchedulerInstance: TaskScheduler | null = null
+
+/** 把日志广播到所有窗口（沿用 engine:log 通道），供任务调度器复用 UI 日志区。 */
+function broadcastEngineLog(
+  type: 'thinking' | 'reply' | 'skip' | 'error',
+  content: string
+): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      win.webContents.send('engine:log', { type, content })
+    }
+  }
+}
+
+function getTaskStore(): TaskStore {
+  if (!taskStoreInstance) {
+    taskStoreInstance = new TaskStore()
+  }
+  return taskStoreInstance
+}
+
+function getTaskScheduler(): TaskScheduler {
+  if (!taskSchedulerInstance) {
+    // 每个任务按其 appType + 当前视觉密钥构建一个 RPADevice（与 action:addFriend 同范式）。
+    const executor = new TaskExecutor({
+      getDevice: (task) => {
+        const settings = normalizeSettings(settingsStore.store)
+        const device = new RPADevice()
+        device.setAppType(task.appType || settings.appType || 'wechat')
+        device.setApiKey(settings.vision.apiKey)
+        return device
+      },
+      getAutomation: () => normalizeSettings(settingsStore.store).automation
+    })
+    taskSchedulerInstance = new TaskScheduler({
+      store: getTaskStore(),
+      executor,
+      log: (m) => {
+        console.log('[TaskScheduler]', m)
+        broadcastEngineLog('thinking', m)
+      },
+      getAutomation: () => normalizeSettings(settingsStore.store).automation
+    })
+  }
+  return taskSchedulerInstance
+}
 
 function worktraceBaseDir(): string {
   return join(app.getPath('userData'), 'worktrace')
@@ -165,15 +241,15 @@ function getExperienceStore(): ExperienceStore {
 function createWindow(): void {
   // Create the browser window.
   const mainWindow = new BrowserWindow({
-    width: 420,
-    height: 700,
-    minWidth: 360,
-    minHeight: 500,
+    width: 430,
+    height: 820,
+    minWidth: 400,
+    minHeight: 720,
     show: false,
     autoHideMenuBar: true,
-    titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 12, y: 12 },
-    backgroundColor: '#0a0b10',
+    // 无边框 + 浅色：主控面板按设计图采用自绘卡片 + 自定义最小化/关闭按钮。
+    frame: false,
+    backgroundColor: '#d3d8e2',
     ...(process.platform === 'linux' ? { icon } : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -378,6 +454,13 @@ function getCachedProviderHub(): ProviderHubCache | null {
 }
 
 async function fetchProviderHub(url = DEFAULT_PROVIDER_HUB_URL): Promise<ProviderHubCache> {
+  // 未配置远端仓库时，返回空目录（界面只显示内置 doubao），不发起任何外部请求。
+  if (!url) {
+    const empty = { sourceUrl: '', fetchedAt: new Date().toISOString(), providers: [] }
+    settingsStore.set(PROVIDER_HUB_CACHE_KEY, empty)
+    return empty
+  }
+
   const hub = await fetchJson(url)
   if (!isRecord(hub) || !Array.isArray(hub.providers)) {
     throw new Error('Provider hub JSON must contain a providers array')
@@ -431,10 +514,26 @@ async function fetchProviderHub(url = DEFAULT_PROVIDER_HUB_URL): Promise<Provide
 // Some APIs can only be used after this event occurs.
 app.whenReady().then(async () => {
   // Set app user model id for windows
-  electronApp.setAppUserModelId('com.electron')
+  electronApp.setAppUserModelId('com.linghu.weichat')
 
   // 检查和请求 macOS 需要的权限
   await checkAndRequestPermissions()
+
+  // 初始化输入模拟层（硬件 USB 优先，自动降级 RobotJS）
+  getInputSimulator().initAsync().catch(err => console.warn('InputSimulator 初始化失败:', err))
+
+  // 任务崩溃恢复：把上次异常退出时未完成的任务重置为 pending；若有待处理任务则启动调度器。
+  try {
+    const recovered = getTaskStore().recoverInterrupted()
+    if (recovered.length > 0) {
+      console.log(`[Main] 崩溃恢复: 重置 ${recovered.length} 个未完成任务为 pending`)
+    }
+    if (getTaskStore().getTasksByStatus('pending', 'retrying').length > 0) {
+      getTaskScheduler().start()
+    }
+  } catch (err) {
+    console.error('[Main] 任务崩溃恢复失败:', err)
+  }
 
   // Default open or close DevTools by F12 in development
   // and ignore CommandOrControl + R in production.
@@ -476,6 +575,14 @@ app.whenReady().then(async () => {
       capture: {
         ...current.capture,
         ...(data.capture || {})
+      },
+      crm: {
+        ...current.crm,
+        ...(data.crm || {})
+      },
+      automation: {
+        ...current.automation,
+        ...(data.automation || {})
       }
     } satisfies AppSettings
 
@@ -663,7 +770,7 @@ app.whenReady().then(async () => {
   })
 
   ipcMain.handle('engine:status', async () => {
-    return { running: runtime?.isRunning() ?? false }
+    return { running: (runtime?.isRunning() || orchestrator?.isRunning) ?? false }
   })
 
   ipcMain.handle('engine:updateConfig', async (_event, config) => {
@@ -688,6 +795,132 @@ app.whenReady().then(async () => {
     })
     return client.testConnection()
   })
+
+  // ── 添加好友 IPC ──
+
+  ipcMain.handle('action:addFriend', async (_event, searchQuery: string, verifyMessage?: string, remark?: string) => {
+    const settings = normalizeSettings(settingsStore.store)
+    const appType = 'wechat'
+
+    if (!searchQuery || typeof searchQuery !== 'string') {
+      return { success: false, error: '请提供搜索关键词（微信号/手机号）' }
+    }
+
+    if (!settings.vision.apiKey) {
+      return { success: false, error: '请先在设置中填写视觉接口密钥' }
+    }
+
+    try {
+      const device = new RPADevice()
+      device.setAppType(appType)
+      device.setApiKey(settings.vision.apiKey)
+
+      const result = await device.addFriend(searchQuery, verifyMessage, remark)
+      return result
+    } catch (err) {
+      console.error('[action:addFriend] 异常:', err)
+      return { success: false, error: String(err) }
+    }
+  })
+
+  // ── 任务调度 IPC ──
+
+  ipcMain.handle(
+    'task:enqueue',
+    async (
+      _event,
+      input: { type: TaskType; payload: TaskPayload; appType?: AppType; priority?: TaskPriority }
+    ) => {
+      if (!input?.type) return { success: false, error: '缺少任务类型' }
+      const settings = normalizeSettings(settingsStore.store)
+      if (!settings.vision.apiKey) {
+        return { success: false, error: '请先在设置中填写视觉接口密钥' }
+      }
+      const task = createTask({
+        type: input.type,
+        payload: input.payload ?? ({} as TaskPayload),
+        appType: input.appType ?? settings.appType,
+        priority: input.priority
+      })
+      // auto 模式运行中：投递到编排器的调度器（与未读任务共用队列+输入锁）。
+      if (orchestrator?.isRunning) {
+        return { success: orchestrator.enqueueTask(task), task }
+      }
+      const scheduler = getTaskScheduler()
+      if (!scheduler.isRunning) scheduler.start()
+      const ok = scheduler.enqueue(task)
+      return { success: ok, task }
+    }
+  )
+
+  ipcMain.handle('task:list', async () => {
+    return getTaskStore().allTasks()
+  })
+
+  ipcMain.handle('task:retry', async (_event, taskId: string) => {
+    if (!taskId || typeof taskId !== 'string') return { success: false, error: '缺少任务 ID' }
+    if (orchestrator?.isRunning) {
+      return { success: orchestrator.retryTask(taskId) }
+    }
+    const scheduler = getTaskScheduler()
+    if (!scheduler.isRunning) scheduler.start()
+    return { success: scheduler.retry(taskId) }
+  })
+
+  // ── 运行模式 IPC ──
+  ipcMain.handle('mode:get', async () => {
+    return { mode: normalizeSettings(settingsStore.store).operationMode }
+  })
+
+  ipcMain.handle('mode:set', async (_event, mode: OperationMode) => {
+    const next: OperationMode = mode === 'auto' ? 'auto' : 'assisted'
+    const current = normalizeSettings(settingsStore.store)
+    settingsStore.set({ ...current, operationMode: next } as any)
+    return { success: true, mode: next }
+  })
+
+  // ── 顶部统计卡数据（今日沟通 / 添加好友 / 待回复 / 好友上限） ──
+  ipcMain.handle('stats:get', async () => {
+    const settings = normalizeSettings(settingsStore.store)
+    const tasks = getTaskStore().allTasks()
+    const startOfToday = new Date()
+    startOfToday.setHours(0, 0, 0, 0)
+    const todayTs = startOfToday.getTime()
+
+    const completedToday = tasks.filter(
+      (t) => t.status === 'completed' && (t.completedAt ?? 0) >= todayTs
+    )
+    const todayChat = completedToday.filter(
+      (t) => t.type === 'send_message' || t.type === 'reply_message'
+    ).length
+    const todayAddFriend = completedToday.filter((t) => t.type === 'add_friend').length
+    const pendingReply = tasks.filter(
+      (t) =>
+        t.type === 'reply_message' &&
+        (t.status === 'pending' || t.status === 'retrying' || t.status === 'executing')
+    ).length
+
+    return {
+      todayChat,
+      todayAddFriend,
+      pendingReply,
+      addFriendLimit: settings.automation.dailyAddLimit,
+      running: (runtime?.isRunning() || orchestrator?.isRunning) ?? false,
+      mode: settings.operationMode
+    }
+  })
+
+  // ── 无边框窗口控制（最小化 / 关闭） ──
+  ipcMain.handle('window:minimize', (event) => {
+    BrowserWindow.fromWebContents(event.sender)?.minimize()
+    return { success: true }
+  })
+
+  ipcMain.handle('window:close', (event) => {
+    BrowserWindow.fromWebContents(event.sender)?.close()
+    return { success: true }
+  })
+
 
   // ── Capture / 框选向导 IPC ──
 
@@ -791,12 +1024,15 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   stopSkillServer()
+  // 优雅停止任务调度器 / 自动编排器（fire-and-forget；队列剩余会落 pending，下次启动恢复）。
+  void orchestrator?.stop()
+  void taskSchedulerInstance?.stop()
 })
 
 // ── 引擎启动 / 暂停核心逻辑（IPC 与 Skill HTTP Server 共用） ──
 
 async function startEngineCore(rawConfig?: any): Promise<SkillStartResult> {
-  if (runtime?.isRunning()) {
+  if (runtime?.isRunning() || orchestrator?.isRunning) {
     return { ok: false, reason: 'already_running', message: '引擎已在运行中' }
   }
 
@@ -871,6 +1107,47 @@ async function startEngineCore(rawConfig?: any): Promise<SkillStartResult> {
     log('thinking', `已选用抓取策略：${strategy}`)
     runtimeDevice = device
 
+    // ── 自动模式：启动任务编排器（四定时器：窗口变化/未读/CRM拉取/任务处理） ──
+    if (settings.operationMode === 'auto') {
+      const crm = createCrmClient({
+        baseDir: app.getPath('userData'),
+        log: (m) => log('thinking', `[CRM] ${m}`),
+        config: settings.crm,
+        // 用 provider VLM 作为 CRM "智能生成话术" 的本地替身：跑一轮取首个 reply_text。
+        generateReply: async (chatBase64) => {
+          try {
+            for await (const ev of provider.run({ screenshot: chatBase64, appType })) {
+              if (ev.type === 'reply_text') return ev.content
+              if (ev.type === 'skip' || ev.type === 'error') return undefined
+            }
+          } catch {
+            // ignore，回退固定话术
+          }
+          return undefined
+        }
+      })
+
+      // 自动模式独占设备：停掉 M1 手动调度器单例，避免双调度器抢占鼠标。
+      await taskSchedulerInstance?.stop()
+
+      orchestrator = new Orchestrator({
+        appType,
+        device,
+        store: getTaskStore(),
+        crm,
+        log,
+        getAutomation: () => normalizeSettings(settingsStore.store).automation
+      })
+
+      const startRes = await orchestrator.start()
+      if (!startRes.success) {
+        orchestrator = null
+        return { ok: false, reason: 'engine_failed', message: startRes.error || '自动模式启动失败' }
+      }
+      notifyEngineStateChanged('running')
+      return { ok: true }
+    }
+
     // ── 工作记忆：本次执行的所有步骤落成 work-trace 会话 ──
     const recorder = getTraceRecorder()
     recorder.startSession({
@@ -898,7 +1175,23 @@ async function startEngineCore(rawConfig?: any): Promise<SkillStartResult> {
       }
     }
 
-    const channel = new GenericChannelSession(device)
+    // 辅助模式：不自动发送，改为上传聊天截图到 CRM 并在日志展示 CRM 建议（人工确认）。
+    const crmAssist = createCrmClient({
+      baseDir: app.getPath('userData'),
+      log: (m) => log('thinking', `[CRM] ${m}`),
+      config: settings.crm
+    })
+    const assistedReplySink = async (text: string, dev: DesktopDevice): Promise<void> => {
+      try {
+        const shot = await dev.screenshot()
+        const ref = await crmAssist.uploadScreenshot(shot, 'assisted_chat')
+        log('reply', `[辅助] 已上传 CRM(${ref})，CRM 建议回复：${text}（未自动发送）`)
+      } catch (e: any) {
+        log('error', `[辅助] 上传 CRM 失败：${e?.message || e}`)
+      }
+    }
+
+    const channel = new GenericChannelSession(device, assistedReplySink)
     runtime = new RuntimeHost({
       appType,
       channel,
@@ -927,11 +1220,17 @@ async function startEngineCore(rawConfig?: any): Promise<SkillStartResult> {
 }
 
 async function stopEngineCore(stopReason: string): Promise<SkillPauseResult> {
-  if (!runtime?.isRunning()) {
+  if (!runtime?.isRunning() && !orchestrator?.isRunning) {
     return { ok: false, reason: 'not_running', message: '引擎未运行' }
   }
   try {
-    await runtime.stopSession(stopReason)
+    if (orchestrator?.isRunning) {
+      await orchestrator.stop()
+      orchestrator = null
+    }
+    if (runtime?.isRunning()) {
+      await runtime.stopSession(stopReason)
+    }
     notifyEngineStateChanged('idle')
     return { ok: true }
   } catch (error: any) {
@@ -1039,7 +1338,7 @@ function persistRegionsAndStickyStrategy(
 const skillEngineController: SkillEngineController = {
   start: () => startEngineCore(),
   pause: () => stopEngineCore('skill_pause'),
-  isRunning: () => runtime?.isRunning() ?? false
+  isRunning: () => (runtime?.isRunning() || orchestrator?.isRunning) ?? false
 }
 
 // In this file you can include the rest of your app's specific main process
@@ -1144,8 +1443,25 @@ function normalizeSettings(raw: any): AppSettings {
       config: rawProviderConfig
     },
     defaultCaptureStrategy: coerceStrategy(raw?.defaultCaptureStrategy, 'auto'),
-    capture: normalizeCapture(raw?.capture)
+    capture: normalizeCapture(raw?.capture),
+    operationMode: raw?.operationMode === 'auto' ? 'auto' : 'assisted',
+    crm: {
+      baseUrl: typeof raw?.crm?.baseUrl === 'string' ? raw.crm.baseUrl : undefined,
+      token: typeof raw?.crm?.token === 'string' ? raw.crm.token : undefined
+    },
+    automation: {
+      dailyAddLimit: clampNumber(raw?.automation?.dailyAddLimit, 5, 30, 20),
+      addIntervalMin: clampNumber(raw?.automation?.addIntervalMin, 0, 1440, 10),
+      replyDelaySec: clampNumber(raw?.automation?.replyDelaySec, 0, 600, 3),
+      safetyConfirm: raw?.automation?.safetyConfirm !== false
+    }
   }
+}
+
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return fallback
+  return Math.min(max, Math.max(min, Math.round(n)))
 }
 
 function withSchemaDefaults(

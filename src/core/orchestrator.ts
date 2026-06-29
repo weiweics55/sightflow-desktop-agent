@@ -1,0 +1,225 @@
+// src/core/orchestrator.ts
+// 自动模式编排器 —— 对齐灵狐文档 D03 自动模式主循环（四个并行检测器）。
+//
+// 启动后：
+//   1. 初始 measureLayout（VLM 布局测量）
+//   2. TaskScheduler.start()  → 内部负责 CRM 拉取(30s) + 任务处理(2s)
+//   3. 窗口变化检测 (5s)       → 变化则 clearLayoutCache + 重新 measureLayout
+//   4. 未读检测 (3s)          → 命中则打开会话 → 截图上传 CRM → 生成 reply_message 任务
+//
+// 所有"驱动鼠标键盘"的工作（任务执行 / 未读点击 / 重初始化）共用一把输入锁 AsyncMutex，
+// 串行化执行，避免并发抢占鼠标。
+
+import { DesktopDevice } from './device'
+import { TaskScheduler } from './tasks/task-scheduler'
+import { TaskExecutor } from './tasks/task-executor'
+import { TaskStore } from './tasks/task-store'
+import { createTask, TaskItem, TaskPriority, AutomationConfig } from './tasks/task-types'
+import { CrmClient } from './crm/crm-client'
+import { AppType } from './rpa/types'
+import { getWechatWindowInfo } from './rpa/window-utils'
+import { clearLayoutCache } from './rpa/vision-utils'
+import { delay } from './rpa/util'
+
+/** 运行模式：auto = 全自动任务编排；assisted = 仅监控聊天变化 + 上传 CRM 等人工指令。 */
+export type OperationMode = 'auto' | 'assisted'
+
+type LogFn = (type: 'thinking' | 'reply' | 'skip' | 'error', content: string) => void
+type Bounds = { x: number; y: number; width: number; height: number }
+
+/** 简易异步互斥锁：把传入的异步任务串行化执行。 */
+class AsyncMutex {
+  private tail: Promise<unknown> = Promise.resolve()
+
+  runExclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.tail.then(fn, fn)
+    this.tail = run.then(
+      () => undefined,
+      () => undefined
+    )
+    return run
+  }
+}
+
+export interface OrchestratorOptions {
+  appType: AppType
+  device: DesktopDevice
+  store: TaskStore
+  crm: CrmClient
+  log?: LogFn
+  getAutomation?: () => AutomationConfig
+  windowCheckIntervalMs?: number // default 5000
+  unreadCheckIntervalMs?: number // default 3000
+  windowMovePx?: number // default 5
+}
+
+export class Orchestrator {
+  private readonly mutex = new AsyncMutex()
+  private readonly scheduler: TaskScheduler
+  private windowTimer: NodeJS.Timeout | null = null
+  private unreadTimer: NodeJS.Timeout | null = null
+  private running = false
+  private reinitializing = false
+  private checkingUnread = false
+  private lastBounds: Bounds | null = null
+
+  constructor(private readonly opts: OrchestratorOptions) {
+    const executor = new TaskExecutor({
+      getDevice: () => opts.device,
+      getAutomation: opts.getAutomation
+    })
+    this.scheduler = new TaskScheduler({
+      store: opts.store,
+      executor,
+      crm: opts.crm,
+      log: (m) => this.log('thinking', m),
+      runExclusive: (fn) => this.mutex.runExclusive(fn),
+      getAutomation: opts.getAutomation
+    })
+  }
+
+  get isRunning(): boolean {
+    return this.running
+  }
+
+  /** 供 IPC 在自动模式下把手动任务投递到编排器的调度器（与未读任务共用同一队列/锁）。 */
+  enqueueTask(task: TaskItem): boolean {
+    return this.scheduler.enqueue(task)
+  }
+
+  retryTask(taskId: string): boolean {
+    return this.scheduler.retry(taskId)
+  }
+
+  private log(type: 'thinking' | 'reply' | 'skip' | 'error', content: string): void {
+    if (this.opts.log) this.opts.log(type, content)
+    else console.log(`[Orchestrator] [${type}] ${content}`)
+  }
+
+  async start(): Promise<{ success: boolean; error?: string }> {
+    if (this.running) return { success: true }
+
+    this.opts.device.setAppType(this.opts.appType)
+    await this.opts.device.onSessionStart?.()
+
+    // 1. 初始布局测量
+    this.log('thinking', '正在识别微信窗口布局...')
+    const measure = await this.opts.device.measureLayout()
+    if (!measure.success) {
+      return { success: false, error: measure.error || '布局测量失败' }
+    }
+    const info = await getWechatWindowInfo(this.opts.appType)
+    this.lastBounds = info?.bounds ?? null
+
+    this.running = true
+
+    // 2. 任务调度（含 CRM 拉取 + 处理）
+    this.scheduler.start()
+
+    // 3 & 4. 并行检测定时器
+    this.windowTimer = setInterval(
+      () => void this.checkWindowChange(),
+      this.opts.windowCheckIntervalMs ?? 5000
+    )
+    this.unreadTimer = setInterval(
+      () => void this.checkUnread(),
+      this.opts.unreadCheckIntervalMs ?? 3000
+    )
+
+    this.log('reply', '自动模式已启动')
+    return { success: true }
+  }
+
+  async stop(): Promise<void> {
+    if (!this.running) return
+    this.running = false
+
+    if (this.windowTimer) {
+      clearInterval(this.windowTimer)
+      this.windowTimer = null
+    }
+    if (this.unreadTimer) {
+      clearInterval(this.unreadTimer)
+      this.unreadTimer = null
+    }
+
+    await this.scheduler.stop()
+    await this.opts.device.onSessionStop?.()
+    this.log('skip', '自动模式已停止')
+  }
+
+  // ── 检测器 A：窗口变化（对齐 D02 §2.4，>5px 视为变化） ──
+  private async checkWindowChange(): Promise<void> {
+    if (!this.running || this.reinitializing) return
+    const info = await getWechatWindowInfo(this.opts.appType)
+    if (!info?.bounds) return
+
+    const b: Bounds = info.bounds
+    const last = this.lastBounds
+    const movePx = this.opts.windowMovePx ?? 5
+    const changed =
+      !last ||
+      Math.abs(b.x - last.x) > movePx ||
+      Math.abs(b.y - last.y) > movePx ||
+      Math.abs(b.width - last.width) > movePx ||
+      Math.abs(b.height - last.height) > movePx
+    if (!changed) return
+
+    this.reinitializing = true
+    this.log('thinking', '检测到微信窗口变化，正在重新初始化布局...')
+    await this.mutex.runExclusive(async () => {
+      clearLayoutCache(this.opts.appType)
+      const r = await this.opts.device.measureLayout()
+      if (r.success) {
+        this.lastBounds = b
+        this.log('thinking', '布局重初始化完成')
+      } else {
+        this.log('error', `重初始化失败: ${r.error || '未知'}`)
+      }
+    })
+    this.reinitializing = false
+  }
+
+  // ── 检测器 B：未读消息 → 打开会话 → 上传 CRM → 生成回复任务 ──
+  private async checkUnread(): Promise<void> {
+    if (!this.running || this.checkingUnread || this.reinitializing) return
+    this.checkingUnread = true
+    try {
+      const unread = await this.opts.device.hasUnreadMessage()
+      const entrance = unread.chatEntranceArea?.coordinates
+      if (!unread.hasUnread || !entrance) return
+
+      await this.mutex.runExclusive(async () => {
+        this.log('thinking', '检测到未读消息，正在打开会话并上报 CRM...')
+        await this.opts.device.activeUnreadByClick(entrance)
+        await delay(600)
+
+        const contact = await this.opts.device.isChatContactUnread()
+        if (contact.firstContactCoords) {
+          await this.opts.device.clickUnreadContact(contact.firstContactCoords)
+          await delay(500)
+        }
+
+        const shot = await this.opts.device.screenshot()
+        const ref = await this.opts.crm.uploadScreenshot(shot, 'unread_chat')
+        this.log('thinking', `已上传聊天截图: ${ref}`)
+
+        const analysis = await this.opts.crm.analyzeMessage(shot)
+        if (analysis.replyText) {
+          const task = createTask({
+            type: 'reply_message',
+            payload: { message: analysis.replyText },
+            appType: this.opts.appType,
+            priority: TaskPriority.High
+          })
+          this.scheduler.enqueue(task)
+          this.log('thinking', `CRM 生成回复任务: ${analysis.replyText.slice(0, 40)}`)
+        }
+      })
+    } catch (e: any) {
+      this.log('error', `未读处理异常: ${e?.message || e}`)
+    } finally {
+      this.checkingUnread = false
+    }
+  }
+}

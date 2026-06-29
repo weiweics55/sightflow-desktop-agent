@@ -1,0 +1,122 @@
+// src/core/crm/mock-crm-client.ts
+// 本地 Mock CRM —— 便于在没有真实 CRM 后端时跑通端到端流程。
+//
+//   fetchPendingTasks  从 `${baseDir}/crm-inbox.json` 读取待下发任务并清空（避免重复拉取）。
+//                      inbox 条目形如 { type, payload, priority?, appType? }，由测试/UI 手动投递。
+//   uploadScreenshot   把 base64 落盘到 `${baseDir}/crm-uploads/`，返回文件路径。
+//   reportTaskResult   追加写 `${baseDir}/crm-results.jsonl` + 日志。
+//   analyzeMessage     若注入了 generateReply（接 provider VLM）则用之，否则返回固定话术。
+
+import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } from 'fs'
+import { join } from 'path'
+import { CrmClient, MessageAnalysisResult } from './crm-client'
+import { TaskItem, TaskStatus, createTask, TaskType, TaskPayload, TaskPriority } from '../tasks/task-types'
+import { AppType } from '../rpa/types'
+
+export interface MockCrmDeps {
+  /** 文件落点根目录（一般为 app.getPath('userData')）。 */
+  baseDir: string
+  log?: (msg: string) => void
+  /** 可选：用 provider VLM 生成回复话术，作为 CRM "智能生成话术" 的本地替身。 */
+  generateReply?: (chatBase64: string, target?: string) => Promise<string | undefined>
+}
+
+interface InboxEntry {
+  type: TaskType
+  payload: TaskPayload
+  priority?: TaskPriority
+  appType?: AppType
+  id?: string
+}
+
+export class MockCrmClient implements CrmClient {
+  private readonly baseDir: string
+  private readonly log: (msg: string) => void
+  private readonly generateReply?: MockCrmDeps['generateReply']
+
+  constructor(deps: MockCrmDeps) {
+    this.baseDir = deps.baseDir
+    this.log = deps.log ?? ((m) => console.log('[MockCrm]', m))
+    this.generateReply = deps.generateReply
+  }
+
+  private inboxPath(): string {
+    return join(this.baseDir, 'crm-inbox.json')
+  }
+
+  private uploadsDir(): string {
+    const dir = join(this.baseDir, 'crm-uploads')
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    return dir
+  }
+
+  async fetchPendingTasks(): Promise<TaskItem[]> {
+    const path = this.inboxPath()
+    if (!existsSync(path)) return []
+    let entries: InboxEntry[] = []
+    try {
+      const raw = JSON.parse(readFileSync(path, 'utf-8'))
+      entries = Array.isArray(raw) ? raw : []
+    } catch (e: any) {
+      this.log(`inbox 解析失败: ${e?.message || e}`)
+      return []
+    }
+    if (entries.length === 0) return []
+
+    // 读取后清空 inbox，避免重复拉取（去重也由调度器兜底）。
+    try {
+      writeFileSync(path, '[]', 'utf-8')
+    } catch {
+      // ignore
+    }
+
+    const tasks = entries
+      .filter((e) => e && e.type)
+      .map((e) =>
+        createTask({
+          id: e.id,
+          type: e.type,
+          payload: e.payload ?? ({} as TaskPayload),
+          appType: e.appType,
+          priority: e.priority
+        })
+      )
+    if (tasks.length > 0) this.log(`从 inbox 拉取 ${tasks.length} 个任务`)
+    return tasks
+  }
+
+  async uploadScreenshot(base64: string, scene: string, context?: string): Promise<string> {
+    const dir = this.uploadsDir()
+    const data = base64.replace(/^data:image\/\w+;base64,/, '')
+    const file = join(dir, `${scene}_${Date.now()}.jpg`)
+    try {
+      writeFileSync(file, Buffer.from(data, 'base64'))
+      this.log(`截图已落盘: ${file}${context ? ` (${context})` : ''}`)
+    } catch (e: any) {
+      this.log(`截图落盘失败: ${e?.message || e}`)
+    }
+    return file
+  }
+
+  async reportTaskResult(taskId: string, status: TaskStatus, message?: string): Promise<void> {
+    const line = JSON.stringify({ taskId, status, message, at: new Date().toISOString() })
+    try {
+      appendFileSync(join(this.baseDir, 'crm-results.jsonl'), line + '\n', 'utf-8')
+    } catch {
+      // ignore
+    }
+    this.log(`上报任务结果 #${taskId}: ${status}${message ? ` - ${message}` : ''}`)
+  }
+
+  async analyzeMessage(chatBase64: string, target?: string): Promise<MessageAnalysisResult> {
+    if (this.generateReply) {
+      try {
+        const replyText = await this.generateReply(chatBase64, target)
+        if (replyText) return { replyText, action: 'reply' }
+      } catch (e: any) {
+        this.log(`generateReply 失败，回退固定话术: ${e?.message || e}`)
+      }
+    }
+    return { replyText: '您好，已收到您的消息，我们会尽快回复您。', action: 'reply' }
+  }
+}

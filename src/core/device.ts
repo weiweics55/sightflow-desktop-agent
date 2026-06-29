@@ -96,4 +96,26 @@ export interface DesktopDevice {
 
   /** 点击指定坐标 */
   clickAt(x: number, y: number): Promise<void>
+
+  // ── 任务动作（可选，仅 RPADevice 实现） ──
+
+  /**
+   * 加好友：搜索微信号/手机号 → 添加到通讯录 → 填写验证/备注 → 发送申请。
+   * 仅 RPADevice 实现；BoxSelectDevice 不支持。
+   */
+  addFriend?(
+    searchQuery: string,
+    verifyMessage?: string,
+    remark?: string
+  ): Promise<{ success: boolean; error?: string }>
+
+  /**
+   * 主动咨询：在主界面搜索目标用户 → 进入会话 → 发送话术。
+   * 与 sendMessage（仅当前会话发送）不同，这里会先定位目标用户。
+   * 仅 RPADevice 实现。
+   */
+  sendMessageToTarget?(
+    target: string,
+    message: string
+  ): Promise<{ success: boolean; error?: string }>
 }

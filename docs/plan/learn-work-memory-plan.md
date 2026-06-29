@@ -1,4 +1,4 @@
-# SightFlow「学」（Learn）能力规划 & Code Plan
+# 灵狐微聊AI「学」（Learn）能力规划 & Code Plan
 
 > 目标：把 PPT 中承诺的「工作记忆引擎」（work-trace 可回放 / 可评测 / 可继承）从叙事变成代码，
 > 并支撑下周一/二的创业比赛 Demo。
@@ -19,7 +19,7 @@
 | Agent 记忆框架 | Mem0 / Letta / Zep / LangMem（都是「对话事实记忆」） | **没人做「过程性记忆」**：哪个按钮、什么前置条件、什么失败模式、成功率统计 |
 | 演示→可执行流程 | OpenAdapt（录制→执行）、Skyvern（仅浏览器、功能未上线） | **没人闭环**：录制示范 → 归纳 SOP → VLM 执行 → 根据结果反向修正 SOP |
 | 人工接管信号 | 无 | **没有任何框架把「人工纠正/接管」当作一等学习数据** |
-| 中文企业软件 | 所有数据集/录制器都面向西方 Web/OS | **微信/钉钉/ERP 轨迹语料和 SOP 库零竞争** —— 这正是 SightFlow 的主场 |
+| 中文企业软件 | 所有数据集/录制器都面向西方 Web/OS | **微信/钉钉/ERP 轨迹语料和 SOP 库零竞争** —— 这正是 灵狐微聊AI 的主场 |
 
 因此「学」的定位不是模型微调，而是三层产品能力：
 
@@ -160,7 +160,7 @@ interface ExperienceCard {  // 经验卡片 = 过程性记忆的最小单元
 1. **开放标准**：独立仓库 `work-trace-spec` 发布 v0.1 规范 + 校验器 + OSWorld/ATIF 转换器；兼容 OTel GenAI semantic conventions，扩展 GUI 字段（屏幕状态、坐标、人机来源、接管事件）。先发者定标准。
 2. **中文企业软件 Benchmark**：基于脱敏轨迹发布微信/钉钉/ERP 场景评测集 + 排行榜——全球零竞争的位置。
 3. **组织记忆服务**：企业内网自托管 trace/SOP 服务端，团队级经验库、跨席位继承、管理 Dashboard——这是商业版（识流）的护城河和续费理由。
-4. **生态**：Provider Hub 之外新增 Skill/SOP Hub；`skill-server.ts` 暴露轨迹/记忆 API，让 OpenClaw 等外部 Agent 消费 SightFlow 的工作记忆。
+4. **生态**：Provider Hub 之外新增 Skill/SOP Hub；`skill-server.ts` 暴露轨迹/记忆 API，让 OpenClaw 等外部 Agent 消费 灵狐微聊AI 的工作记忆。
 5. **社区节奏**：每月轨迹数据集发布 + 技术报告/论文（AWM 闭环 + 中文企业场景是可发表的点）。
 
 ---
@@ -189,7 +189,7 @@ interface ExperienceCard {  // 经验卡片 = 过程性记忆的最小单元
 
 ## 六、学习模式（Learning Mode）：从录屏到可执行知识
 
-> 产品定义：在 SightFlow 上开一个「学习模式」——老员工正常干活（或导入已有录屏），
+> 产品定义：在 灵狐微聊AI 上开一个「学习模式」——老员工正常干活（或导入已有录屏），
 > Agent 在旁边看、理解、拆出核心知识并沉淀；之后这些知识可以被检索、被 play、被 Agent 执行。
 > 这是 L3「继承」层的**输入端**，与人工接管录制（实时路径）互补。
 
@@ -234,12 +234,12 @@ interface ExperienceCard {  // 经验卡片 = 过程性记忆的最小单元
 
 ---
 
-## 七、首个垂直场景：达人建联（Wavith 公域 × SightFlow 私域）
+## 七、首个垂直场景：达人建联（Wavith 公域 × 灵狐微聊AI 私域）
 
 ### 业务闭环
 
 ```
-Wavith 公域找达人 → 名单导入 SightFlow → 私域触达（微信/WhatsApp）
+Wavith 公域找达人 → 名单导入 灵狐微聊AI → 私域触达（微信/WhatsApp）
 → 多轮沟通跟进（用学习模式沉淀的建联策略卡） → 结果回写（触达率/回复率/建联成功率）
 → 成功对话反哺知识库（闭环）
 ```

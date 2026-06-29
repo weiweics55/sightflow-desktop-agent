@@ -20,11 +20,26 @@ export function createInitialGenericChannelState(): GenericChannelState {
   }
 }
 
+/**
+ * 回复落点：拿到 VLM 生成的回复文本后如何处理。
+ * - 默认（自动回复）：直接 device.sendMessage 发送。
+ * - 辅助模式：注入"上传 CRM + 日志展示建议、不自动发送"的实现。
+ */
+export type ReplySink = (text: string, device: DesktopDevice) => Promise<void>
+
+const directSendSink: ReplySink = (text, device) => device.sendMessage(text)
+
 export class GenericChannelSession implements ChannelSession<GenericChannelState> {
   private readonly retryDelayMs = 5000
   private consecutiveUnreadFailures = 0
+  private readonly replySink: ReplySink
 
-  constructor(private readonly device: DesktopDevice) {}
+  constructor(
+    private readonly device: DesktopDevice,
+    replySink?: ReplySink
+  ) {
+    this.replySink = replySink ?? directSendSink
+  }
 
   async onStart(ctx: ChannelContext<GenericChannelState>): Promise<void> {
     this.device.setAppType(ctx.appType)
@@ -101,7 +116,7 @@ export class GenericChannelSession implements ChannelSession<GenericChannelState
 
       case 'provider.reply_text': {
         const sendStart = Date.now()
-        await this.device.sendMessage(event.content)
+        await this.replySink(event.content, this.device)
         ctx.host.log('reply', event.content)
         ctx.host.trace({
           phase: 'act',

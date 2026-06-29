@@ -1,6 +1,6 @@
 import { intToRGBA, Jimp } from 'jimp'
 import { desktopCapturer, screen } from 'electron'
-import { getWindowInfo, getWechatWindowInfo } from './window-utils'
+import { getWindowInfo, getWechatWindowInfo, getWindowInfoByTitle, getActiveWindowInfo } from './window-utils'
 import { AppType, ScreenRect } from './types'
 
 const IS_MAC = process.platform === 'darwin'
@@ -341,5 +341,157 @@ export async function captureChatMainArea(appType: AppType): Promise<Electron.Na
   } catch (error: any) {
     console.error('[captureChatMainArea] 异常:', error)
     return null
+  }
+}
+
+// ==================== 通用窗口截图（非主窗口，如"添加朋友"子窗口） ====================
+
+/**
+ * 按窗口标题截图（不限于微信主窗口）
+ *
+ * 与 captureWechatWindow 逻辑相同，但窗口查找使用 getWindowInfoByTitle
+ * 而非 getWechatWindowInfo，支持"添加朋友"、"申请添加朋友"等子窗口。
+ *
+ * @param titlePatterns 窗口标题关键词数组，匹配任一即视为找到
+ * @param crop 可选的窗口内裁剪区域（逻辑像素，相对于窗口左上角）
+ */
+export async function captureWindowByTitle(
+  titlePatterns: string[],
+  crop?: { x: number; y: number; width: number; height: number }
+): Promise<{
+  success: boolean
+  screenshotBase64?: string
+  nativeImage?: Electron.NativeImage
+  bounds?: { x: number; y: number; width: number; height: number }
+  display?: { id: number; bounds: Electron.Rectangle; scaleFactor: number }
+  error?: string
+}> {
+  try {
+    const windowInfo = await getWindowInfoByTitle(titlePatterns)
+    if (!windowInfo) {
+      return { success: false, error: `未找到匹配窗口: ${titlePatterns.join(', ')}` }
+    }
+
+    const { bounds, display } = windowInfo
+    const scaleFactor = display.scaleFactor || 1
+    const physicalWidth = Math.round(display.bounds.width * scaleFactor)
+    const physicalHeight = Math.round(display.bounds.height * scaleFactor)
+
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new Error('desktopCapturer timeout')), 5000)
+    })
+
+    const screenSources = (await Promise.race([
+      desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: { width: physicalWidth, height: physicalHeight }
+      }),
+      timeoutPromise
+    ])) as Electron.DesktopCapturerSource[]
+
+    const matchedSource =
+      screenSources.find((s) => String(s.display_id) === String(display.id)) || screenSources[0]
+    if (!matchedSource) return { success: false, error: '未找到匹配的屏幕源' }
+
+    let cropRect = {
+      x: Math.round((bounds.x - display.bounds.x) * scaleFactor),
+      y: Math.round((bounds.y - display.bounds.y) * scaleFactor),
+      width: Math.round(bounds.width * scaleFactor),
+      height: Math.round(bounds.height * scaleFactor)
+    }
+
+    if (crop) {
+      const cropPhysical = {
+        x: Math.round(crop.x * scaleFactor),
+        y: Math.round(crop.y * scaleFactor),
+        width: Math.round(crop.width * scaleFactor),
+        height: Math.round(crop.height * scaleFactor)
+      }
+      cropRect = {
+        x: Math.round(cropRect.x + cropPhysical.x),
+        y: Math.round(cropRect.y + cropPhysical.y),
+        width: cropPhysical.width,
+        height: cropPhysical.height
+      }
+    }
+
+    const croppedNativeImage = matchedSource.thumbnail.crop(cropRect)
+    const croppedScreenshot = croppedNativeImage.toDataURL()
+
+    const resultBounds = crop
+      ? { x: bounds.x + crop.x, y: bounds.y + crop.y, width: crop.width, height: crop.height }
+      : bounds
+
+    return {
+      success: true,
+      screenshotBase64: croppedScreenshot,
+      nativeImage: croppedNativeImage,
+      bounds: resultBounds,
+      display: { id: display.id, bounds: display.bounds, scaleFactor }
+    }
+  } catch (err: any) {
+    return { success: false, error: err?.message || String(err) }
+  }
+}
+
+/**
+ * 截取当前激活（前台）窗口
+ * 用于弹窗/对话框场景：点击按钮后弹出的对话框通常自动成为前台窗口，
+ * 比按标题查找更可靠（对话框标题可能与父窗口相同或未知）
+ */
+export async function captureActiveWindow(): Promise<{
+  success: boolean
+  screenshotBase64?: string
+  nativeImage?: Electron.NativeImage
+  bounds?: { x: number; y: number; width: number; height: number }
+  display?: { id: number; bounds: Electron.Rectangle; scaleFactor: number }
+  error?: string
+}> {
+  try {
+    const windowInfo = await getActiveWindowInfo()
+    if (!windowInfo) {
+      return { success: false, error: '无法获取当前激活窗口' }
+    }
+
+    const { bounds, display } = windowInfo
+    const scaleFactor = display.scaleFactor || 1
+    const physicalWidth = Math.round(display.bounds.width * scaleFactor)
+    const physicalHeight = Math.round(display.bounds.height * scaleFactor)
+
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new Error('desktopCapturer timeout')), 5000)
+    })
+
+    const screenSources = (await Promise.race([
+      desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: { width: physicalWidth, height: physicalHeight }
+      }),
+      timeoutPromise
+    ])) as Electron.DesktopCapturerSource[]
+
+    const matchedSource =
+      screenSources.find((s) => String(s.display_id) === String(display.id)) || screenSources[0]
+    if (!matchedSource) return { success: false, error: '未找到匹配的屏幕源' }
+
+    const cropRect = {
+      x: Math.round((bounds.x - display.bounds.x) * scaleFactor),
+      y: Math.round((bounds.y - display.bounds.y) * scaleFactor),
+      width: Math.round(bounds.width * scaleFactor),
+      height: Math.round(bounds.height * scaleFactor)
+    }
+
+    const croppedNativeImage = matchedSource.thumbnail.crop(cropRect)
+    const croppedScreenshot = croppedNativeImage.toDataURL()
+
+    return {
+      success: true,
+      screenshotBase64: croppedScreenshot,
+      nativeImage: croppedNativeImage,
+      bounds,
+      display: { id: display.id, bounds: display.bounds, scaleFactor }
+    }
+  } catch (err: any) {
+    return { success: false, error: err?.message || String(err) }
   }
 }

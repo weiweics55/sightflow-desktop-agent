@@ -102,6 +102,12 @@ export class BoxSelectDevice implements DesktopDevice {
         coordinates: inputBoxCenter,
         source: 'box-select'
       },
+      addFriendPlusBtn: null,
+      addFriendMenuItem: null,
+      addFriendSearchBox: null,
+      addFriendSearchBtn: null,
+      addToContactsBtn: null,
+      addFriendDialogCache: null,
       timestamp: Date.now(),
       appType: this.appType
     }

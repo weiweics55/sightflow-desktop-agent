@@ -1,11 +1,11 @@
 {
   "name": "sightflow-desktop-agent",
   "version": "1.0.0",
-  "description": "SightFlow Desktop Agent - AI-powered cross-platform desktop RPA client based on Electron and VLM",
+  "description": "灵狐微聊AI 桌面端 - 基于 Electron 与视觉大模型的微信自动化客户运营工具",
   "main": "./out/main/index.js",
-  "author": "sightflow-dev",
+  "author": "灵狐",
   "license": "Apache-2.0",
-  "homepage": "https://github.com/sightflow-dev/sightflow-desktop-agent",
+  "homepage": "",
   "overrides": {
     "@hurdlegroup/robotjs": {
       "node-addon-api": "^8.7.0"

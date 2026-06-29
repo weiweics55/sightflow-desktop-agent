@@ -5,7 +5,6 @@
 // 事件实时推送新步骤，打开本窗口可以看着轨迹一条条长出来。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import logoUrl from './assets/logo.png'
 import { showToast } from './App'
 
 // ── 与 src/core/trace / memory 对齐的本地类型（renderer 约定：不跨层 import） ──
@@ -214,7 +213,12 @@ export default function MemoryWindow(): React.JSX.Element {
     <div className="memory-shell">
       <aside className="memory-sidebar">
         <div className="settings-sidebar-brand">
-          <img src={logoUrl} alt="SightFlow" className="app-logo" />
+          <span className="lh-brand-badge">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2">
+              <rect x="3" y="3" width="18" height="18" rx="3" />
+              <path d="M3 3l18 18M21 3L3 21" />
+            </svg>
+          </span>
           <span>工作记忆</span>
         </div>
 

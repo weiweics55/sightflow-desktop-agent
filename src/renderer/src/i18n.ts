@@ -6,8 +6,8 @@ export type Locale = 'zh' | 'en'
 const translations = {
   zh: {
     // Header
-    'app.title': 'SightFlow Desktop',
-    'app.version': 'v0.1.0',
+    'app.title': '灵狐微聊AI',
+    'app.version': 'v1.0.0',
 
     // Tabs
     'tab.control': '控制',
@@ -67,8 +67,8 @@ const translations = {
     'toast.startFailed': '启动失败',
   },
   en: {
-    'app.title': 'SightFlow Desktop',
-    'app.version': 'v0.1.0',
+    'app.title': '灵狐微聊AI',
+    'app.version': 'v1.0.0',
 
     'tab.control': 'Control',
     'tab.settings': 'Settings',

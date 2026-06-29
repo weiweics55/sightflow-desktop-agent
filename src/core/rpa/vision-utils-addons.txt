@@ -1,0 +1,412 @@
+// ── 申请添加朋友 对话框元素类型 ──
+
+export interface FriendRequestDialogElements {
+  verifyInputBox: { bbox: BBox; coordinates: [number, number] }
+  remarkInputBox: { bbox: BBox; coordinates: [number, number] } | null
+  sendButton: { bbox: BBox; coordinates: [number, number] } | null
+  dialogArea: { bbox: BBox }
+}
+
+// ── 检测 + 按钮 ──
+
+export async function detectAddFriendPlusButton(
+  aiClient: AIClient,
+  appType: AppType
+): Promise<{ success: boolean; coordinates?: [number, number]; error?: string }> {
+  const cached = getLayoutCache(appType)
+  if (cached?.addFriendPlusBtn) {
+    const windowInfo = getWindowInfoSync(appType)
+    if (windowInfo?.bounds && windowInfo?.scaleFactor && cached.addFriendPlusBtn.bbox) {
+      const coords = bboxToScreenCoords(cached.addFriendPlusBtn.bbox, windowInfo.bounds, windowInfo.scaleFactor)
+      console.log('[VisionUtils] + 按钮（缓存命中）:', coords)
+      return { success: true, coordinates: coords }
+    }
+    if (cached.addFriendPlusBtn.coordinates) {
+      console.log('[VisionUtils] + 按钮（缓存坐标）:', cached.addFriendPlusBtn.coordinates)
+      return { success: true, coordinates: cached.addFriendPlusBtn.coordinates }
+    }
+  }
+  try {
+    const screenshotResult = await captureWechatWindow(appType)
+    if (!screenshotResult.success || !screenshotResult.screenshotBase64) {
+      return { success: false, error: screenshotResult.error || '截图失败' }
+    }
+    const windowInfo = await getWindowInfo(appType, false)
+    if (!windowInfo?.bounds || !windowInfo?.scaleFactor) {
+      return { success: false, error: '获取窗口信息失败' }
+    }
+    const prompt = [
+      '你是一个微信桌面端布局解析专家。',
+      '',
+      '## 微信桌面端（三栏式布局）',
+      '- 最左侧：导航栏（头像、聊天、联系人等图标）',
+      '- 中间栏：聊天联系人列表，顶部有搜索框，搜索框右侧有一个「+」加号按钮',
+      '- 右侧栏：聊天对话区',
+      '',
+      '## 你的任务',
+      '在截图中找到中间栏顶部的「+」加号按钮（在搜索框右侧），用 <point>x,y</point> 返回它的中心点坐标（0-1000 归一化）。',
+      '只返回一个 <point> 标签。',
+    ].join('\\n')
+
+    console.log('[VisionUtils] VLM 检测 + 按钮...')
+    const vlmResult = await aiClient.detectVision(prompt, screenshotResult.screenshotBase64)
+    console.log('[VisionUtils] + 按钮 VLM 返回:', vlmResult.slice(0, 200))
+    const point = parsePoint(vlmResult)
+    if (!point) return { success: false, error: '未检测到 + 按钮' }
+    const { bounds, scaleFactor } = windowInfo
+    const coordinates = pointToScreenCoords(point, bounds, scaleFactor)
+    console.log('[VisionUtils] + 按钮坐标:', coordinates)
+    const cache = getLayoutCache(appType) || {} as LayoutCache
+    setLayoutCache(appType, {
+      ...cache,
+      addFriendPlusBtn: { bbox: [point[0], point[1], point[0], point[1]], coordinates, source: 'vlm' },
+      timestamp: Date.now(),
+      appType
+    })
+    return { success: true, coordinates }
+  } catch (error: any) {
+    return { success: false, error: error?.message || String(error) }
+  }
+}
+
+// ── 检测添加朋友菜单项 ──
+
+export async function detectAddFriendMenuItem(
+  aiClient: AIClient,
+  appType: AppType
+): Promise<{ success: boolean; coordinates?: [number, number]; error?: string }> {
+  const cached = getLayoutCache(appType)
+  if (cached?.addFriendMenuItem?.coordinates) {
+    console.log('[VisionUtils] 菜单项（缓存命中）:', cached.addFriendMenuItem.coordinates)
+    return { success: true, coordinates: cached.addFriendMenuItem.coordinates }
+  }
+  try {
+    const screenshotResult = await captureWechatWindow(appType)
+    if (!screenshotResult.success || !screenshotResult.screenshotBase64) {
+      return { success: false, error: screenshotResult.error || '截图失败' }
+    }
+    const windowInfo = await getWindowInfo(appType, false)
+    if (!windowInfo?.bounds || !windowInfo?.scaleFactor) {
+      return { success: false, error: '获取窗口信息失败' }
+    }
+    const prompt = [
+      '你是一个微信桌面端布局解析专家。',
+      '',
+      '## 场景',
+      '用户点击了微信中间栏顶部的「+」按钮，现在弹出了一个下拉菜单。',
+      '',
+      '## 菜单中可能的选项',
+      '- 发起群聊',
+      '- 添加朋友',
+      '- 扫一扫',
+      '- 收付款',
+      '',
+      '## 你的任务',
+      '在截图中找到「添加朋友」菜单项，用 <point>x,y</point> 返回它的中心点坐标（0-1000 归一化）。',
+      '只返回一个 <point> 标签。如果找不到，返回 <point>0,0</point>。',
+    ].join('\\n')
+
+    console.log('[VisionUtils] VLM 检测菜单项...')
+    const vlmResult = await aiClient.detectVision(prompt, screenshotResult.screenshotBase64)
+    console.log('[VisionUtils] 菜单 VLM 返回:', vlmResult.slice(0, 200))
+    const point = parsePoint(vlmResult)
+    if (!point || (point[0] === 0 && point[1] === 0)) {
+      return { success: false, error: '未检测到添加朋友菜单项' }
+    }
+    const { bounds, scaleFactor } = windowInfo
+    const coordinates = pointToScreenCoords(point, bounds, scaleFactor)
+    console.log('[VisionUtils] 添加朋友菜单坐标:', coordinates)
+    const cache = getLayoutCache(appType) || {} as LayoutCache
+    setLayoutCache(appType, {
+      ...cache,
+      addFriendMenuItem: { bbox: [point[0], point[1], point[0], point[1]], coordinates, source: 'vlm' },
+      timestamp: Date.now(),
+      appType
+    })
+    return { success: true, coordinates }
+  } catch (error: any) {
+    return { success: false, error: error?.message || String(error) }
+  }
+}
+
+// ── 检测添加朋友界面的搜索框 ──
+
+export async function detectAddFriendSearchBox(
+  aiClient: AIClient,
+  appType: AppType
+): Promise<{ success: boolean; coordinates?: [number, number]; searchButtonCoords?: [number, number]; error?: string }> {
+  const cached = getLayoutCache(appType)
+  if (cached?.addFriendSearchBox?.bbox && cached?.addFriendSearchBox?.coordinates) {
+    const windowInfo = getWindowInfoSync(appType)
+    if (windowInfo?.bounds && windowInfo?.scaleFactor) {
+      const coords = bboxToScreenCoords(cached.addFriendSearchBox.bbox, windowInfo.bounds, windowInfo.scaleFactor)
+      const btnCoords = cached.addFriendSearchBtn?.coordinates
+      console.log('[VisionUtils] 搜索框（缓存命中）:', coords, '搜索按钮:', btnCoords)
+      return { success: true, coordinates: coords, searchButtonCoords: btnCoords }
+    }
+  }
+  try {
+    const screenshotResult = await captureWechatWindow(appType)
+    if (!screenshotResult.success || !screenshotResult.screenshotBase64) {
+      return { success: false, error: screenshotResult.error || '截图失败' }
+    }
+    const windowInfo = await getWindowInfo(appType, false)
+    if (!windowInfo?.bounds || !windowInfo?.scaleFactor) {
+      return { success: false, error: '获取窗口信息失败' }
+    }
+    const prompt = [
+      '你是一个微信桌面端布局解析专家。',
+      '',
+      '## 场景',
+      '微信桌面端已打开「添加朋友」界面。',
+      '',
+      '## 你的任务',
+      '1. 找到搜索输入框（写有"微信号/手机号"占位文字），用 <bbox>x1,y1,x2,y2</bbox> 框选（0-1000 归一化）',
+      '2. 找到「搜索」按钮，用 <point>x,y</point> 返回它的中心坐标',
+      '先返回 bbox 标签，再返回 point 标签。',
+    ].join('\\n')
+
+    console.log('[VisionUtils] VLM 检测添加朋友界面...')
+    const vlmResult = await aiClient.detectVision(prompt, screenshotResult.screenshotBase64)
+    console.log('[VisionUtils] 界面 VLM 返回:', vlmResult.slice(0, 300))
+    const bboxes = parseBBoxes(vlmResult)
+    if (bboxes.length === 0) return { success: false, error: '未检测到搜索输入框' }
+    const { bounds, scaleFactor } = windowInfo
+    const coordinates = bboxToScreenCoords(bboxes[0], bounds, scaleFactor)
+    const point = parsePoint(vlmResult)
+    let searchButtonCoords: [number, number] | undefined
+    if (point && !(point[0] === 0 && point[1] === 0)) {
+      searchButtonCoords = pointToScreenCoords(point, bounds, scaleFactor)
+    }
+    console.log('[VisionUtils] 搜索框坐标:', coordinates, '搜索按钮:', searchButtonCoords)
+    const cache = getLayoutCache(appType) || {} as LayoutCache
+    const updated: LayoutCache = {
+      ...cache,
+      addFriendSearchBox: { bbox: bboxes[0], coordinates, source: 'vlm' },
+      timestamp: Date.now(),
+      appType
+    }
+    if (searchButtonCoords) {
+      updated.addFriendSearchBtn = { bbox: [0, 0, 0, 0], coordinates: searchButtonCoords, source: 'vlm' }
+    }
+    setLayoutCache(appType, updated)
+    return { success: true, coordinates, searchButtonCoords }
+  } catch (error: any) {
+    return { success: false, error: error?.message || String(error) }
+  }
+}
+
+// ── 分析添加好友搜索结果 ──
+
+export async function analyzeAddFriendResult(
+  aiClient: AIClient,
+  appType: AppType
+): Promise<{
+  success: boolean
+  resultType: 'found' | 'not_found' | 'already_friend' | 'already_sent' | 'loading' | 'unknown'
+  description: string
+  error?: string
+}> {
+  try {
+    const screenshotResult = await captureWechatWindow(appType)
+    if (!screenshotResult.success || !screenshotResult.screenshotBase64) {
+      return { success: false, resultType: 'unknown', description: '', error: screenshotResult.error || '截图失败' }
+    }
+    const prompt = [
+      '你是一个微信桌面端分析专家。',
+      '',
+      '## 场景',
+      '用户在微信「添加朋友」界面输入了微信号/手机号后按回车搜索，现在看到的是搜索后的界面。',
+      '',
+      '## 可能的界面状态：',
+      '1. 找到了用户 — 显示用户头像、昵称、微信号，以及绿色的「添加到通讯录」按钮',
+      '2. 该用户不存在 — 显示"用户不存在"或"无法找到该用户"等提示',
+      '3. 已是好友 — 显示"已添加"或"发消息"按钮',
+      '4. 申请已发送 — 显示"已发送"、"等待验证"或"已申请"',
+      '5. 加载中 — 界面还在显示搜索框或加载动画',
+      '',
+      '## 你的任务',
+      '分析截图并返回JSON: {"resultType":"found|not_found|already_friend|already_sent|loading|unknown","description":"简短中文描述"}',
+    ].join('\\n')
+
+    console.log('[VisionUtils] VLM 分析搜索结果...')
+    const vlmResult = await aiClient.detectVision(prompt, screenshotResult.screenshotBase64)
+    console.log('[VisionUtils] 搜索结果分析:', vlmResult.slice(0, 300))
+    const jsonMatch = vlmResult.match(/\{[\s\S]*"resultType"[\s\S]*\}/)
+    if (jsonMatch) {
+      try {
+        const parsed = JSON.parse(jsonMatch[0])
+        return { success: true, ...parsed }
+      } catch { /* fall through */ }
+    }
+    const text = vlmResult.toLowerCase()
+    if (text.includes('found') || text.includes('找到') || text.includes('添加到通讯录')) {
+      return { success: true, resultType: 'found', description: '已找到该用户' }
+    }
+    if (text.includes('not_found') || text.includes('不存在') || text.includes('未找到') || text.includes('无法找到')) {
+      return { success: true, resultType: 'not_found', description: '未找到该用户' }
+    }
+    if (text.includes('already_friend') || text.includes('已添加') || text.includes('已是好友') || text.includes('发消息')) {
+      return { success: true, resultType: 'already_friend', description: '已经是好友关系' }
+    }
+    if (text.includes('already_sent') || text.includes('已发送') || text.includes('等待验证') || text.includes('已申请')) {
+      return { success: true, resultType: 'already_sent', description: '好友申请已发送' }
+    }
+    if (text.includes('loading') || text.includes('加载') || text.includes('搜索中')) {
+      return { success: true, resultType: 'loading', description: '搜索结果加载中' }
+    }
+    return { success: true, resultType: 'unknown', description: vlmResult.slice(0, 200) }
+  } catch (error: any) {
+    return { success: false, resultType: 'unknown', description: '', error: error?.message || String(error) }
+  }
+}
+
+// ── 检测添加到通讯录按钮 ──
+
+export async function detectAddToContactsButton(
+  aiClient: AIClient,
+  appType: AppType
+): Promise<{ success: boolean; coordinates?: [number, number]; error?: string }> {
+  const cached = getLayoutCache(appType)
+  if (cached?.addToContactsBtn?.coordinates) {
+    console.log('[VisionUtils] 添加到通讯录按钮（缓存命中）:', cached.addToContactsBtn.coordinates)
+    return { success: true, coordinates: cached.addToContactsBtn.coordinates }
+  }
+  try {
+    const screenshotResult = await captureWechatWindow(appType)
+    if (!screenshotResult.success || !screenshotResult.screenshotBase64) {
+      return { success: false, error: screenshotResult.error || '截图失败' }
+    }
+    const windowInfo = await getWindowInfo(appType, false)
+    if (!windowInfo?.bounds || !windowInfo?.scaleFactor) {
+      return { success: false, error: '获取窗口信息失败' }
+    }
+    const prompt = [
+      '你是一个微信桌面端分析专家。',
+      '',
+      '## 场景',
+      '用户在微信「添加朋友」界面搜索了一个微信号，现在看到搜索结果页面。',
+      '中间显示用户头像、昵称、微信号，下方有一个绿色的「添加到通讯录」按钮。',
+      '',
+      '## 你的任务',
+      '找到绿色的「添加到通讯录」按钮，用 <point>x,y</point> 返回它的中心坐标（0-1000 归一化）。',
+      '如果找不到该按钮，返回 <point>0,0</point>。',
+    ].join('\\n')
+
+    console.log('[VisionUtils] VLM 检测添加到通讯录按钮...')
+    const vlmResult = await aiClient.detectVision(prompt, screenshotResult.screenshotBase64)
+    console.log('[VisionUtils] 按钮 VLM 返回:', vlmResult.slice(0, 200))
+    const point = parsePoint(vlmResult)
+    if (!point || (point[0] === 0 && point[1] === 0)) {
+      return { success: false, error: '未找到添加到通讯录按钮' }
+    }
+    const { bounds, scaleFactor } = windowInfo
+    const coordinates = pointToScreenCoords(point, bounds, scaleFactor)
+    console.log('[VisionUtils] 添加到通讯录按钮坐标:', coordinates)
+    const cache = getLayoutCache(appType) || {} as LayoutCache
+    setLayoutCache(appType, {
+      ...cache,
+      addToContactsBtn: { bbox: [point[0], point[1], point[0], point[1]], coordinates, source: 'vlm' },
+      timestamp: Date.now(),
+      appType
+    })
+    return { success: true, coordinates }
+  } catch (error: any) {
+    return { success: false, error: error?.message || String(error) }
+  }
+}
+
+// ── 检测申请添加朋友对话框 ──
+
+export async function detectFriendRequestDialog(
+  aiClient: AIClient,
+  appType: AppType
+): Promise<{ success: boolean; elements?: FriendRequestDialogElements; error?: string }> {
+  const cached = getLayoutCache(appType)
+  if (cached?.addFriendDialogCache) {
+    console.log('[VisionUtils] 申请添加朋友对话框（缓存命中）')
+    return { success: true, elements: cached.addFriendDialogCache }
+  }
+  try {
+    const screenshotResult = await captureWechatWindow(appType)
+    if (!screenshotResult.success || !screenshotResult.screenshotBase64) {
+      return { success: false, error: screenshotResult.error || '截图失败' }
+    }
+    const windowInfo = await getWindowInfo(appType, false)
+    if (!windowInfo?.bounds || !windowInfo?.scaleFactor) {
+      return { success: false, error: '获取窗口信息失败' }
+    }
+    // VLM prompt: 找验证消息输入框、备注输入框的双 bbox，以及底部「取消」「确定」按钮的双 point
+    const prompt = [
+      '你是一个微信桌面端布局解析专家。',
+      '',
+      '## 场景',
+      '微信「申请添加朋友」Qt弹窗。白色背景，覆盖在微信窗口中间。',
+      '',
+      '## 弹窗元素（从上到下）：',
+      '- 验证消息输入框 — 大的多行文本区域',
+      '- 备注输入框 — 单行输入框，左侧有"备注"标签',
+      '- 底部两个按钮：左边灰色「取消」、右边绿色「确定」',
+      '',
+      '## 你的任务，按顺序输出：',
+      '1. 用 <bbox>x1,y1,x2,y2</bbox> 框选验证消息输入框（0-1000归一化）',
+      '2. 用 <bbox>x1,y1,x2,y2</bbox> 框选备注输入框，找不到则输出 <bbox>0,0,0,0</bbox>',
+      '3. 用 <point>x,y</point> 返回「取消」按钮中心坐标',
+      '4. 用 <point>x,y</point> 返回「确定」按钮中心坐标',
+      '按 bbox, bbox, point, point 顺序输出。',
+    ].join('\\n')
+
+    console.log('[VisionUtils] VLM 检测申请添加朋友对话框...')
+    const vlmResult = await aiClient.detectVision(prompt, screenshotResult.screenshotBase64)
+    console.log('[VisionUtils] 对话框 VLM 返回:', vlmResult.slice(0, 400))
+    const bboxes = parseBBoxes(vlmResult)
+    if (bboxes.length === 0) return { success: false, error: '未检测到对话框元素' }
+    const { bounds, scaleFactor } = windowInfo
+
+    const verifyCoords = bboxToScreenCoords(bboxes[0], bounds, scaleFactor)
+    const verifyInputBox = { bbox: bboxes[0], coordinates: verifyCoords }
+
+    let remarkInputBox: FriendRequestDialogElements['remarkInputBox'] = null
+    if (bboxes[1]) {
+      const [rx1, ry1, rx2, ry2] = bboxes[1]
+      if (!(rx1 === 0 && ry1 === 0 && rx2 === 0 && ry2 === 0)) {
+        const remarkCoords = bboxToScreenCoords(bboxes[1], bounds, scaleFactor)
+        remarkInputBox = { bbox: bboxes[1], coordinates: remarkCoords }
+      }
+    }
+
+    // 解析底部按钮：取所有 point，倒数第二个=取消，最后一个=确定
+    const points = parsePoints(vlmResult)
+    let sendButton: FriendRequestDialogElements['sendButton'] = null
+    if (points.length >= 1) {
+      const last = points[points.length - 1]
+      if (!(last[0] === 0 && last[1] === 0)) {
+        const sendCoords = pointToScreenCoords(last, bounds, scaleFactor)
+        sendButton = { bbox: [last[0], last[1], last[0], last[1]], coordinates: sendCoords }
+      }
+    }
+    if (!sendButton) {
+      console.warn('[VisionUtils] 确定按钮未检测到！VLM原始返回:', vlmResult.slice(0, 500))
+    }
+
+    const elements: FriendRequestDialogElements = {
+      verifyInputBox, remarkInputBox, sendButton,
+      dialogArea: { bbox: bboxes[0] }
+    }
+    const cache = getLayoutCache(appType) || {} as LayoutCache
+    setLayoutCache(appType, {
+      ...cache,
+      addFriendDialogCache: elements,
+      timestamp: Date.now(),
+      appType
+    })
+    console.log('[VisionUtils] 对话框元素:', {
+      verify: verifyInputBox.coordinates,
+      remark: remarkInputBox?.coordinates,
+      send: sendButton?.coordinates
+    })
+    return { success: true, elements }
+  } catch (error: any) {
+    return { success: false, error: error?.message || String(error) }
+  }
+}

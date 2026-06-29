@@ -1,5 +1,5 @@
-appId: com.sightflow.desktop
-productName: SightFlow
+appId: com.linghu.weichat
+productName: 灵狐微聊AI
 directories:
   buildResources: build
 files:
@@ -12,7 +12,7 @@ files:
 asarUnpack:
   - resources/**
 win:
-  executableName: SightFlow
+  executableName: LinghuWeChatAI
 nsis:
   artifactName: ${name}-${version}-setup.${ext}
   shortcutName: ${productName}

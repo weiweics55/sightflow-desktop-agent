@@ -217,3 +217,108 @@ export function getWindowInfoSync(appType: AppType): {
     scaleFactor: cached.result.display?.scaleFactor || 1
   }
 }
+
+// ==================== 通用窗口查找（非主窗口，如"添加朋友"子窗口） ====================
+
+/**
+ * 根据标题关键词查找可见窗口（不限于微信主窗口）
+ * - Windows: 使用 node-window-manager
+ * - macOS: 使用 active-win
+ */
+export async function findWindowByTitle(titlePatterns: string[]): Promise<PlatformWindow | null> {
+  if (IS_WINDOWS) {
+    try {
+      const { windowManager } = require('node-window-manager')
+      const windows: any[] = windowManager.getWindows()
+      const found = windows.find(
+        (w: any) => titlePatterns.some((p) => w.getTitle().includes(p)) && w.isVisible()
+      )
+      return found || null
+    } catch (err: any) {
+      console.error('[window-utils] findWindowByTitle Win error:', err.message)
+      return null
+    }
+  }
+
+  // macOS
+  const windows = await getOpenWindowsSafe()
+  if (!windows || windows.length === 0) return null
+  const found = windows.find((w: any) => titlePatterns.some((p) => w.title?.includes(p)))
+  return found || null
+}
+
+/**
+ * 根据标题查找窗口并返回 bounds + display 信息
+ * 类似 getWechatWindowInfo，但不绑定微信主窗口，可用于"添加朋友"等子窗口
+ */
+export async function getWindowInfoByTitle(titlePatterns: string[]): Promise<{
+  bounds: { x: number; y: number; width: number; height: number }
+  display: { id: number; scaleFactor: number; bounds: Electron.Rectangle }
+} | null> {
+  const win = await findWindowByTitle(titlePatterns)
+  if (!win) return null
+
+  const bounds = getWindowBounds(win)
+  if (!validateWindowBounds(bounds)) return null
+
+  const display = screen.getDisplayMatching({
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height
+  })
+
+  return {
+    bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+    display: { id: display.id, scaleFactor: display.scaleFactor, bounds: display.bounds }
+  }
+}
+
+/**
+ * 获取当前激活（前台）窗口的 bounds + display 信息
+ * 用于弹窗/对话框场景：点击按钮后弹出的对话框通常自动成为前台窗口
+ */
+export async function getActiveWindowInfo(): Promise<{
+  bounds: { x: number; y: number; width: number; height: number }
+  display: { id: number; scaleFactor: number; bounds: Electron.Rectangle }
+} | null> {
+  try {
+    if (IS_WINDOWS) {
+      const { windowManager } = require('node-window-manager')
+      const active = windowManager.getActiveWindow()
+      if (!active) return null
+      const bounds = getWindowBounds(active)
+      if (!validateWindowBounds(bounds)) return null
+      const display = screen.getDisplayMatching({
+        x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height
+      })
+      return {
+        bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+        display: { id: display.id, scaleFactor: display.scaleFactor, bounds: display.bounds }
+      }
+    }
+
+    // macOS: 用 activeWin 获取当前激活窗口
+    const active = await (async () => {
+      try { return await activeWin() } catch { return null }
+    })()
+    if (!active) return null
+    const bounds = {
+      x: active.bounds?.x ?? 0,
+      y: active.bounds?.y ?? 0,
+      width: active.bounds?.width ?? 0,
+      height: active.bounds?.height ?? 0
+    }
+    if (!validateWindowBounds(bounds)) return null
+    const display = screen.getDisplayMatching({
+      x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height
+    })
+    return {
+      bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+      display: { id: display.id, scaleFactor: display.scaleFactor, bounds: display.bounds }
+    }
+  } catch (err: any) {
+    console.error('[window-utils] getActiveWindowInfo error:', err.message)
+    return null
+  }
+}

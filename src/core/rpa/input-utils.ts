@@ -2,10 +2,12 @@ import { clipboard } from 'electron'
 import { AppType } from './types'
 import { getWindowInfo } from './window-utils'
 import { getInputAreaFromCache } from './vision-utils'
+import { AIClient } from '../ai-client'
 const IS_WINDOWS = process.platform === 'win32'
 const IS_MAC = process.platform === 'darwin'
 
 import { delay, randomDelayIn, getRobot } from './util'
+import { getInputSimulator } from './input-simulator'
 
 // 原版 whatsapp-agent-demo 的贝塞尔曲线仿人滑动
 async function humanLikeMove(
@@ -207,6 +209,53 @@ export async function sendReplyAction(appType: AppType, text: string): Promise<b
   return sendReplyByCoordsAction(inputX, inputY, text)
 }
 
+/**
+ * 业务原子（主动咨询）：在主界面搜索框搜索目标用户 → 回车进入首个结果会话 → 发送话术。
+ *
+ * 与 sendReplyAction（仅在当前会话发送）不同，这里先定位目标用户。
+ * 复用 humanLikeMove / humanLikeType / sendReplyAction，不重复造轮子。
+ *
+ * @param searchBoxCoords 主界面搜索框屏幕坐标（由 detectWechatLayout 提供）
+ */
+export async function sendMessageToTargetAction(
+  searchBoxCoords: [number, number],
+  target: string,
+  message: string,
+  appType: AppType
+): Promise<boolean> {
+  const robot = getRobot()
+  if (!robot) {
+    console.error('[sendMessageToTarget] RobotJS 缺失')
+    return false
+  }
+
+  try {
+    // 1. 点击搜索框聚焦
+    await humanLikeMove(searchBoxCoords[0], searchBoxCoords[1])
+    await randomDelayIn(100, 180)
+    robot.mouseClick('left')
+    await randomDelayIn(200, 300)
+
+    // 2. 清空并输入目标用户唯一 ID
+    robot.keyTap('a', IS_MAC ? ['command'] : ['control'])
+    await delay(80)
+    robot.keyTap('backspace')
+    await delay(120)
+    await humanLikeType(target)
+    await randomDelayIn(600, 1000) // 等待搜索结果加载
+
+    // 3. 回车进入首个搜索结果会话
+    robot.keyTap('enter')
+    await delay(1200)
+
+    // 4. 在会话输入框发送话术（沿用缓存输入框坐标 / 兜底公式）
+    return await sendReplyAction(appType, message)
+  } catch (err: any) {
+    console.error('[sendMessageToTarget] 失败:', err)
+    return false
+  }
+}
+
 export type ClickPolicy = 'single' | 'double'
 
 /**
@@ -285,4 +334,191 @@ export async function clickUnreadContactAction(
   robot.mouseClick('left')
   console.log('[clickUnreadContact] 点击完成')
   await randomDelayIn(150, 250)
+}
+
+
+// ── 仿人化打字：优先硬件 USB 输出，降级用剪切板粘贴 ──
+
+export async function humanLikeType(text: string): Promise<void> {
+  const sim = getInputSimulator()
+
+  // 写入剪切板（支持中文等任意字符）
+  clipboard.writeText(text)
+  await delay(50 + Math.random() * 60)
+  console.log('[humanLikeType] 粘贴输入:', text.slice(0, 30) + (text.length > 30 ? '...' : ''))
+
+  if (sim.mode === 'hardware') {
+    // 硬件模式：通过无涯键鼠盒子发送 Ctrl+V（硬件 HID 层面的组合键）
+    await sim.keyCombination({ ctrl: true }, 'v')
+  } else {
+    // 降级方案：RobotJS Ctrl+V
+    const robot = getRobot()
+    if (!robot) {
+      console.warn('[humanLikeType] RobotJS 未初始化，跳过输入')
+      return
+    }
+    if (IS_MAC) {
+      robot.keyTap('v', ['command'])
+    } else {
+      robot.keyTap('v', ['control'])
+    }
+  }
+  await delay(80 + Math.random() * 100)
+  console.log('[humanLikeType] 粘贴完成')
+}
+
+
+// ═══════════════════════════════════════════════════
+// 添加好友流程
+// ═══════════════════════════════════════════════════
+
+export interface AddFriendSteps {
+  clickPlusButton(plusCoords: [number, number]): Promise<void>
+  clickMenuItem(menuCoords: [number, number]): Promise<void>
+  clickSearchBox(searchCoords: [number, number]): Promise<void>
+  typeSearchQuery(query: string): Promise<void>
+  confirmSearch(searchBtnCoords?: [number, number]): Promise<void>
+  /** 按 Escape 关闭可能残留的弹窗 */
+  closeDialogs(): Promise<void>
+}
+
+export function createAddFriendSteps(): AddFriendSteps {
+  const robot = getRobot()
+  return {
+    async clickPlusButton(plusCoords: [number, number]): Promise<void> {
+      if (!robot) throw new Error('RobotJS 未初始化')
+      console.log('[addFriend] Step 1: 点击 + 按钮', plusCoords)
+      await humanLikeMove(plusCoords[0], plusCoords[1])
+      await randomDelayIn(100, 180)
+      robot.mouseClick('left')
+      await delay(500)
+    },
+    async clickMenuItem(menuCoords: [number, number]): Promise<void> {
+      if (!robot) throw new Error('RobotJS 未初始化')
+      console.log('[addFriend] Step 2: 点击添加朋友菜单项', menuCoords)
+      await humanLikeMove(menuCoords[0], menuCoords[1])
+      await randomDelayIn(100, 180)
+      robot.mouseClick('left')
+      await delay(800)
+    },
+    async clickSearchBox(searchCoords: [number, number]): Promise<void> {
+      if (!robot) throw new Error('RobotJS 未初始化')
+      console.log('[addFriend] Step 3: 点击搜索输入框', searchCoords)
+      await humanLikeMove(searchCoords[0], searchCoords[1])
+      await randomDelayIn(100, 180)
+      robot.mouseClick('left')
+      await delay(300)
+    },
+    async typeSearchQuery(query: string): Promise<void> {
+      if (!robot) throw new Error('RobotJS 未初始化')
+      console.log('[addFriend] Step 4: 输入搜索词:', query)
+      robot.keyTap('a', ['control']); await delay(80)
+      robot.keyTap('backspace'); await delay(120)
+      await humanLikeType(query)
+      await delay(400)
+    },
+    async confirmSearch(_searchBtnCoords?: [number, number]): Promise<void> {
+      if (!robot) throw new Error('RobotJS 未初始化')
+      console.log('[addFriend] Step 5: 按 Enter 触发搜索')
+      robot.keyTap('enter')
+      await delay(3000)
+    },
+    async closeDialogs(): Promise<void> {
+      const sim = getInputSimulator()
+      console.log('[addFriend] 清理：按 Escape 关闭弹窗...')
+      // 多按几次 Escape，确保关闭所有层级的弹窗
+      for (let i = 0; i < 3; i++) {
+        if (sim.mode === 'hardware') {
+          sim.keyCombination({}, 'ESCAPE')
+        } else {
+          const r = getRobot()
+          if (r) r.keyTap('escape')
+        }
+        await delay(400)
+      }
+    }
+  }
+}
+
+export async function sendFriendRequestAction(
+  verifyMessage?: string,
+  remark?: string,
+  aiClient?: AIClient | null,
+  appType?: AppType,
+  addBtnCoords?: [number, number]
+): Promise<void> {
+  const robot = getRobot()
+  if (!robot) throw new Error('RobotJS 未初始化')
+
+  // Step 6: 点击添加到通讯录按钮
+  if (addBtnCoords) {
+    console.log('[addFriend] Step 6: GhostCursor 点击添加到通讯录按钮', addBtnCoords)
+    await humanLikeMove(addBtnCoords[0], addBtnCoords[1])
+    await randomDelayIn(100, 200)
+    robot.mouseClick('left')
+  } else {
+    console.log('[addFriend] Step 6: Tab 导航到添加按钮')
+    for (let i = 0; i < 3; i++) { robot.keyTap('tab'); await delay(150) }
+    robot.keyTap('enter')
+  }
+  await delay(1800)
+
+  // VLM 检测对话框元素
+  let verifyCoords: [number, number] | undefined
+  let remarkCoords: [number, number] | undefined
+  let sendBtnCoords: [number, number] | undefined
+
+  if (aiClient && appType) {
+    try {
+      console.log('[addFriend] VLM 检测申请添加朋友对话框...')
+      const { detectFriendRequestDialog } = await import('./vision-utils')
+      const dialogResult = await detectFriendRequestDialog(aiClient, appType)
+      if (dialogResult.success && dialogResult.elements) {
+        verifyCoords = dialogResult.elements.verifyInputBox.coordinates
+        remarkCoords = dialogResult.elements.remarkInputBox?.coordinates
+        sendBtnCoords = dialogResult.elements.sendButton?.coordinates
+        console.log('[addFriend] 对话框元素:', { verify: verifyCoords, remark: remarkCoords, send: sendBtnCoords })
+      }
+    } catch (err) {
+      console.warn('[addFriend] VLM 对话框检测失败:', err)
+    }
+  }
+
+  // 填写备注（先）
+  if (remark) {
+    if (remarkCoords) {
+      console.log('[addFriend] Step 7: 点击备注输入框', remarkCoords)
+      await humanLikeMove(remarkCoords[0], remarkCoords[1])
+      await randomDelayIn(100, 180)
+      robot.mouseClick('left'); await delay(300)
+    } else { robot.keyTap('tab'); await delay(150) }
+    console.log('[addFriend] 填写备注:', remark)
+    robot.keyTap('a', ['control']); await delay(80)
+    robot.keyTap('backspace'); await delay(100)
+    await humanLikeType(remark); await delay(400)
+  }
+
+  // 填写验证消息（后）
+  if (verifyMessage) {
+    if (verifyCoords) {
+      console.log('[addFriend] Step 8: 点击验证消息输入框', verifyCoords)
+      await humanLikeMove(verifyCoords[0], verifyCoords[1])
+      await randomDelayIn(100, 180)
+      robot.mouseClick('left'); await delay(300)
+    }
+    console.log('[addFriend] 填写验证消息:', verifyMessage)
+    robot.keyTap('a', ['control']); await delay(80)
+    robot.keyTap('backspace'); await delay(120)
+    await humanLikeType(verifyMessage); await delay(400)
+  }
+
+  // 点击确定
+  if (sendBtnCoords) {
+    console.log('[addFriend] Step 9: 点击确定按钮', sendBtnCoords)
+    await humanLikeMove(sendBtnCoords[0], sendBtnCoords[1])
+    await randomDelayIn(100, 180)
+    robot.mouseClick('left')
+  }
+  await delay(800)
+  console.log('[addFriend] 发送好友请求完成')
 }
