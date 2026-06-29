@@ -545,3 +545,150 @@ export async function sendFriendRequestAction(
   await delay(800)
   console.log('[addFriend] 发送好友请求完成')
 }
+
+/**
+ * Phase 5: 切换备注前缀 A-→R-（预约到店转人工）。
+ * 流程：进入联系人详情 → 点击「设置备注和标签」→ 读当前备注 → 改 A-→R- → 保存。
+ * 复用 createAddFriendSteps 的 VLM 分步定位模式 + humanLikeType 输入。
+ */
+export async function switchRemarkToHumanAction(
+  leadId: string,
+  aiClient: AIClient
+): Promise<boolean> {
+  const robot = getRobot()
+  if (!robot) return false
+
+  try {
+    // Step 1: 确保在聊天窗口 → 点击联系人名称区域进入详情
+    console.log('[remarkSwitch] Step 1: 点击联系人名称进入详情...')
+    const { captureActiveWindow } = await import('./screenshot-utils')
+    const { getActiveWindowInfo } = await import('./window-utils')
+
+    // VLM 定位聊天窗口顶部的联系人名称/头像区域
+    const screenshot1 = await captureActiveWindow()
+    if (!screenshot1.success || !screenshot1.screenshotBase64) return false
+    const winInfo1 = await getActiveWindowInfo()
+    if (!winInfo1?.bounds || !winInfo1?.display?.scaleFactor) return false
+
+    const prompt1 =
+      '微信聊天窗口顶部，联系人名称/头像所在的区域。用 <point>x,y</point> 返回名称区域中心坐标（0-1000归一化）。'
+    const vlm1 = await aiClient.detectVision(prompt1, screenshot1.screenshotBase64)
+    const { parsePoint } = await import('./vision-utils')
+    const contactNamePt = parsePoint(vlm1)
+    if (!contactNamePt || (contactNamePt[0] === 0 && contactNamePt[1] === 0)) {
+      console.warn('[remarkSwitch] 未检测到联系人名称区域')
+      return false
+    }
+    const { pointToScreenCoords } = await import('./vision-utils')
+    const nameCoords = pointToScreenCoords(
+      contactNamePt,
+      winInfo1.bounds,
+      winInfo1.display.scaleFactor
+    )
+    await humanLikeMove(nameCoords[0], nameCoords[1])
+    await randomDelayIn(100, 180)
+    robot.mouseClick('left')
+    await delay(1500)
+
+    // Step 2: 在详情页查找「设置备注和标签」
+    console.log('[remarkSwitch] Step 2: 查找设置备注和标签...')
+    const screenshot2 = await captureActiveWindow()
+    if (!screenshot2.success || !screenshot2.screenshotBase64) return false
+    const winInfo2 = await getActiveWindowInfo()
+    if (!winInfo2?.bounds || !winInfo2?.display?.scaleFactor) return false
+
+    const prompt2 =
+      '微信联系人详情页中，「设置备注和标签」选项的位置。用 <point>x,y</point> 返回其中心坐标（0-1000归一化）。如果找不到返回 <point>0,0</point>。'
+    const vlm2 = await aiClient.detectVision(prompt2, screenshot2.screenshotBase64)
+    const remarkMenuPt = parsePoint(vlm2)
+    if (!remarkMenuPt || (remarkMenuPt[0] === 0 && remarkMenuPt[1] === 0)) {
+      console.warn('[remarkSwitch] 未找到设置备注和标签')
+      return false
+    }
+    const menuCoords = pointToScreenCoords(
+      remarkMenuPt,
+      winInfo2.bounds,
+      winInfo2.display.scaleFactor
+    )
+    await humanLikeMove(menuCoords[0], menuCoords[1])
+    await randomDelayIn(100, 180)
+    robot.mouseClick('left')
+    await delay(1200)
+
+    // Step 3: 在备注编辑界面读取当前备注 → 改 A-→R-
+    console.log('[remarkSwitch] Step 3: 读取并修改备注...')
+    const screenshot3 = await captureActiveWindow()
+    if (!screenshot3.success || !screenshot3.screenshotBase64) return false
+
+    const prompt3 = [
+      '你是一个微信桌面端分析专家。',
+      '当前是微信「备注信息」编辑界面。',
+      '',
+      '## 任务',
+      '1. 找到备注输入框（通常已有文字），用 <bbox>x1,y1,x2,y2</bbox> 框选它',
+      '2. 如果备注以 "A-" 开头，用 <point>x,y</point> 返回「完成」或「保存」按钮坐标',
+      '',
+      '按 bbox, point 顺序输出。'
+    ].join('\\n')
+    const vlm3 = await aiClient.detectVision(prompt3, screenshot3.screenshotBase64)
+    const { parseBBoxes, parsePoints } = await import('./vision-utils')
+    const bboxes = parseBBoxes(vlm3)
+    const pts = parsePoints(vlm3)
+    if (bboxes.length === 0) {
+      console.warn('[remarkSwitch] 未检测到备注输入框')
+      return false
+    }
+    const winInfo3 = await getActiveWindowInfo()
+    if (!winInfo3?.bounds || !winInfo3?.display?.scaleFactor) return false
+    const { bboxToScreenCoords } = await import('./vision-utils')
+    const remarkBoxCoords = bboxToScreenCoords(
+      bboxes[0],
+      winInfo3.bounds,
+      winInfo3.display.scaleFactor
+    )
+
+    // 点击备注输入框 → 全选 → 输入新备注 R-{leadId}
+    await humanLikeMove(remarkBoxCoords[0], remarkBoxCoords[1])
+    await randomDelayIn(100, 180)
+    robot.mouseClick('left')
+    await delay(300)
+    robot.keyTap('a', ['control'])
+    await delay(80)
+    robot.keyTap('backspace')
+    await delay(100)
+    const newRemark = `R-${leadId}`
+    await humanLikeType(newRemark)
+    await delay(400)
+
+    // Step 4: 保存（点击完成/保存按钮）
+    if (pts.length > 0) {
+      const savePt = pts[pts.length - 1]
+      if (!(savePt[0] === 0 && savePt[1] === 0)) {
+        const { pointToScreenCoords } = await import('./vision-utils')
+        const saveCoords = pointToScreenCoords(
+          savePt,
+          winInfo3.bounds,
+          winInfo3.display.scaleFactor
+        )
+        await humanLikeMove(saveCoords[0], saveCoords[1])
+        await randomDelayIn(100, 180)
+        robot.mouseClick('left')
+        await delay(1200)
+      }
+    } else {
+      // 没有检测到保存按钮，尝试按 Enter 确认
+      robot.keyTap('enter')
+      await delay(800)
+    }
+
+    // Step 5: 关闭详情页回到聊天窗口
+    robot.keyTap('escape')
+    await delay(500)
+
+    console.log('[remarkSwitch] 备注切换完成: A-→R-', leadId)
+    return true
+  } catch (e: any) {
+    console.error('[remarkSwitch] 切换异常:', e?.message || e)
+    return false
+  }
+}

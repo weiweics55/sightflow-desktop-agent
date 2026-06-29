@@ -89,12 +89,41 @@ export class TaskExecutor {
       }
 
       case 'remark_switch': {
-        // Phase 5 将在此实现完整 A-→R- 转人工流程
         const p = task.payload as RemarkSwitchPayload
         if (!p?.leadId) return { success: false, message: '缺少线索 ID' }
-        // 占位：直接上报转人工完成（真机动作由 Phase 5 实现）
-        await this.deps.reportEvent?.('REMARK_CHANGED_A_TO_R', { leadId: p.leadId })
-        return { success: true, message: 'remark_switch placeholder (Phase 5)' }
+        if (!device.switchRemarkToHuman) {
+          return {
+            success: false,
+            message: '当前设备不支持备注切换（仅 RPADevice）'
+          }
+        }
+        const r = await device.switchRemarkToHuman(p.leadId)
+        if (!r.success) {
+          await this.deps.reportEvent?.('REMARK_CHANGE_FAILED', {
+            leadId: p.leadId,
+            error: r.error
+          })
+          return { success: false, message: r.error }
+        }
+
+        // 成功后依次上报三连事件
+        await this.deps.reportEvent?.('REMARK_CHANGED_A_TO_R', {
+          leadId: p.leadId
+        })
+
+        // 发送收尾确认话术（预约详情）
+        if (p.appointmentDetail) {
+          await device.sendMessage(p.appointmentDetail)
+        }
+
+        await this.deps.reportEvent?.('APPOINTMENT_CONFIRMED', {
+          leadId: p.leadId,
+          detail: p.appointmentDetail
+        })
+        await this.deps.reportEvent?.('AI_HANDOVER_COMPLETE', {
+          leadId: p.leadId
+        })
+        return { success: true }
       }
 
       case 'voice_process': {

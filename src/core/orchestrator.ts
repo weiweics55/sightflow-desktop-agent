@@ -21,6 +21,7 @@ import { getWechatWindowInfo } from './rpa/window-utils'
 import { clearLayoutCache } from './rpa/vision-utils'
 import { delay } from './rpa/util'
 import { HeartbeatService } from './linghu/heartbeat'
+import { shouldHandleChat } from './linghu/remark'
 
 /** 运行模式：auto = 全自动任务编排；assisted = 仅监控聊天变化 + 上传 CRM 等人工指令。 */
 export type OperationMode = 'auto' | 'assisted'
@@ -226,6 +227,13 @@ export class Orchestrator {
         if (contact.firstContactCoords) {
           await this.opts.device.clickUnreadContact(contact.firstContactCoords)
           await delay(500)
+        }
+
+        // Phase 4: 前缀闸门 — R- 跳过不回复
+        const prefix = await this.opts.device.detectRemarkPrefix?.()
+        if (!shouldHandleChat(prefix ?? null)) {
+          this.log('skip', `前缀闸门: 备注为 R-（人工跟进中），跳过自动回复`)
+          return
         }
 
         const shot = await this.opts.device.screenshot()

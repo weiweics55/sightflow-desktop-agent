@@ -1023,3 +1023,38 @@ export async function detectFriendRequestDialog(
     return { success: false, error: error?.message || String(error) }
   }
 }
+
+// ── 检测聊天窗口备注前缀（A-/R-）──
+
+export async function detectRemarkPrefix(
+  aiClient: AIClient
+): Promise<'A' | 'R' | null> {
+  try {
+    const { captureActiveWindow } = await import('./screenshot-utils')
+    const screenshotResult = await captureActiveWindow()
+    if (!screenshotResult.success || !screenshotResult.screenshotBase64) return null
+
+    const prompt = [
+      '你是一个微信桌面端分析专家。',
+      '',
+      '## 场景',
+      '当前正在查看微信聊天窗口。窗口顶部显示当前联系人的昵称或备注名。',
+      '',
+      '## 你的任务',
+      '查看聊天窗口顶部的联系人名称/备注区域。',
+      '如果名称以 "A-" 开头，输出 "A"；',
+      '如果名称以 "R-" 开头，输出 "R"；',
+      '否则输出 "null"。',
+      '',
+      '只输出 A、R 或 null，不要输出其他内容。'
+    ].join('\\n')
+
+    const vlmResult = await aiClient.detectVision(prompt, screenshotResult.screenshotBase64)
+    const trimmed = vlmResult.trim().toUpperCase()
+    if (trimmed === 'A') return 'A'
+    if (trimmed === 'R') return 'R'
+    return null
+  } catch {
+    return null
+  }
+}

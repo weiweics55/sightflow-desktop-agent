@@ -125,4 +125,18 @@ export interface DesktopDevice {
    * 可选方法，默认返回 true。
    */
   getWindowHealth?(): Promise<boolean>
+
+  /**
+   * 检测当前聊天窗口顶部备注前缀（VLM 识别）。
+   * 返回 'A'=AI跟进 / 'R'=人工跟进 / null=未识别或无前缀。
+   * 仅 RPADevice 实现。
+   */
+  detectRemarkPrefix?(): Promise<'A' | 'R' | null>
+
+  /**
+   * 切换备注前缀 A-→R-（预约到店转人工）。
+   * 进入联系人详情 → 设置备注 → 读当前 → A-→R- → 保存 → 校验。
+   * 仅 RPADevice 实现。
+   */
+  switchRemarkToHuman?(leadId: string): Promise<{ success: boolean; error?: string }>
 }
