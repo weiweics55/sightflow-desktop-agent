@@ -25,7 +25,8 @@ export class LocalProvider implements ProviderAdapter {
     yield { type: 'thinking', content: '正在分析聊天内容...' }
 
     try {
-      const reply = await this.aiClient.getReply(input.screenshot, input.memoryCards)
+      // [v3.1] 团队经验功能暂时关闭
+      const reply = await this.aiClient.getReply(input.screenshot)
 
       if (!reply) {
         yield { type: 'skip' }

@@ -150,7 +150,7 @@ const settingsStore = new StoreClass({
     },
     defaultCaptureStrategy: 'auto',
     capture: {},
-    operationMode: 'assisted',
+    operationMode: 'auto',
     crm: {},
     automation: {
       dailyAddLimit: 20,
@@ -1199,7 +1199,8 @@ async function startEngineCore(rawConfig?: any): Promise<SkillStartResult> {
       initialState: createInitialGenericChannelState(),
       onLog: log,
       onTrace,
-      getMemoryCards: () => getExperienceStore().getActiveCardBriefs(),
+      // [v3.1] 团队经验功能暂时关闭
+      // getMemoryCards: () => getExperienceStore().getActiveCardBriefs(),
       onSessionEnd: () => recorder.endSession()
     })
 
@@ -1444,7 +1445,7 @@ function normalizeSettings(raw: any): AppSettings {
     },
     defaultCaptureStrategy: coerceStrategy(raw?.defaultCaptureStrategy, 'auto'),
     capture: normalizeCapture(raw?.capture),
-    operationMode: raw?.operationMode === 'auto' ? 'auto' : 'assisted',
+    operationMode: raw?.operationMode === 'assisted' ? 'assisted' : 'auto',
     crm: {
       baseUrl: typeof raw?.crm?.baseUrl === 'string' ? raw.crm.baseUrl : undefined,
       token: typeof raw?.crm?.token === 'string' ? raw.crm.token : undefined

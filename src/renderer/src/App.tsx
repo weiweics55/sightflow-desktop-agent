@@ -360,7 +360,7 @@ interface StatsView {
 
 function MainView({ account }: { account: string }): React.JSX.Element {
   const [status, setStatus] = useState<EngineStatus>('idle')
-  const [mode, setMode] = useState<OperationMode>('assisted')
+  const [mode, setMode] = useState<OperationMode>('auto')
   const [logs, setLogs] = useState<LogEntry[]>([])
   const [stats, setStats] = useState<StatsView>({
     todayChat: 0,
@@ -368,7 +368,7 @@ function MainView({ account }: { account: string }): React.JSX.Element {
     pendingReply: 0,
     addFriendLimit: 20,
     running: false,
-    mode: 'assisted'
+    mode: 'auto'
   })
   const [showSettings, setShowSettings] = useState(false)
   const [safetyConfirm, setSafetyConfirm] = useState(true)
@@ -383,7 +383,7 @@ function MainView({ account }: { account: string }): React.JSX.Element {
   useEffect(() => {
     void (async () => {
       const settings = (await window.electron?.invoke('settings:getAll')) as AppSettings | undefined
-      setMode(settings?.operationMode || 'assisted')
+      setMode(settings?.operationMode || 'auto')
       setSafetyConfirm(settings?.automation?.safetyConfirm !== false)
       // 目标应用固定为微信
       if (settings?.appType !== 'wechat') {
@@ -602,6 +602,8 @@ function SettingsSheet({
   const [taskType, setTaskType] = useState<'add_friend' | 'send_message'>('add_friend')
   const [target, setTarget] = useState('')
   const [taskMessage, setTaskMessage] = useState('')
+  const [remark, setRemark] = useState('')
+  const [verifyMessage, setVerifyMessage] = useState('')
   const [enqueuing, setEnqueuing] = useState(false)
 
   useEffect(() => {
@@ -638,7 +640,11 @@ function SettingsSheet({
     try {
       const payload =
         taskType === 'add_friend'
-          ? { target: target.trim() }
+          ? {
+              target: target.trim(),
+              remark: remark.trim() || undefined,
+              verifyMessage: verifyMessage.trim() || undefined
+            }
           : { target: target.trim(), message: taskMessage.trim() }
       const r = (await window.electron?.invoke('task:enqueue', { type: taskType, payload })) as
         | { success: boolean; error?: string }
@@ -647,6 +653,8 @@ function SettingsSheet({
         showToast('任务已入队', 'success')
         setTarget('')
         setTaskMessage('')
+        setRemark('')
+        setVerifyMessage('')
         void reloadTasks()
       } else {
         showToast(r?.error || '入队失败', 'error')
@@ -702,6 +710,26 @@ function SettingsSheet({
               disabled={enqueuing}
             />
           </div>
+          {taskType === 'add_friend' && (
+            <>
+              <input
+                className="lh-input"
+                style={{ marginBottom: 8 }}
+                value={remark}
+                onChange={(e) => setRemark(e.target.value)}
+                placeholder="备注（可选，如 A-L001）"
+                disabled={enqueuing}
+              />
+              <input
+                className="lh-input"
+                style={{ marginBottom: 8 }}
+                value={verifyMessage}
+                onChange={(e) => setVerifyMessage(e.target.value)}
+                placeholder="申请话术（可选，发送给对方的验证消息）"
+                disabled={enqueuing}
+              />
+            </>
+          )}
           {taskType === 'send_message' && (
             <input
               className="lh-input"

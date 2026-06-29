@@ -100,11 +100,14 @@ export class RuntimeHost<TState> {
     }
   }
 
+  // [v3.1] 团队经验功能暂时关闭：不再注入 memoryCards
   /** provider 调用前注入工作记忆（经验卡片），并记下卡片 id 供轨迹引用标记 */
   private runProviderWithMemory(input: ProviderInput): AsyncIterable<ProviderEvent> {
-    const cards = this.options.getMemoryCards?.() ?? []
-    this.lastInjectedCardIds = cards.map((card) => card.cardId)
-    return this.options.provider.run(cards.length ? { ...input, memoryCards: cards } : input)
+    // const cards = this.options.getMemoryCards?.() ?? []
+    // this.lastInjectedCardIds = cards.map((card) => card.cardId)
+    // return this.options.provider.run(cards.length ? { ...input, memoryCards: cards } : input)
+    this.lastInjectedCardIds = []
+    return this.options.provider.run(input)
   }
 
   private trace(step: TraceStepInput): void {

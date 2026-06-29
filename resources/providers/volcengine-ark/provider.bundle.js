@@ -33,12 +33,15 @@ export function createProvider(context) {
         return
       }
 
-      const memorySection = buildMemorySection(input.memoryCards)
+      // [v3.1] 团队经验功能暂时关闭
+      // const memorySection = buildMemorySection(input.memoryCards)
+      const memorySection = ''
       yield {
         type: 'thinking',
-        content: memorySection
-          ? `正在分析聊天内容（已加载 ${input.memoryCards.length} 条团队经验）...`
-          : '正在分析聊天内容...'
+        content: '正在分析聊天内容...'
+        // content: memorySection
+        //   ? `正在分析聊天内容（已加载 ${input.memoryCards.length} 条团队经验）...`
+        //   : '正在分析聊天内容...'
       }
 
       try {
