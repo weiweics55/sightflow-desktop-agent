@@ -550,6 +550,12 @@ app.whenReady().then(async () => {
     return normalizeSettings(settingsStore.store)
   })
 
+  ipcMain.handle('settings:getInputMode', async () => {
+    const mode = getInputSimulator().mode
+    const labels: Record<string, string> = { hardware: '硬件USB', system: '系统软件', disabled: '已禁用' }
+    return { mode, label: labels[mode] || mode }
+  })
+
   ipcMain.handle('settings:get', async (_event, key: string) => {
     const settings = normalizeSettings(settingsStore.store)
     return (settings as Record<string, any>)[key]

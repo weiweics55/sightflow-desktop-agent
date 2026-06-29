@@ -390,6 +390,10 @@ function MainView({ account }: { account: string }): React.JSX.Element {
         await window.electron?.invoke('settings:set', { appType: 'wechat' })
       }
       addLog('reply', '灵狐微聊AI 已启动 v1.0')
+      const inputMode = (await window.electron?.invoke('settings:getInputMode')) as
+        | { mode: string; label: string }
+        | undefined
+      addLog('thinking', `输入模式：${inputMode?.label || '系统软件'}`)
       addLog('thinking', `当前模式：${settings?.operationMode === 'auto' ? '自动' : '辅助'} · 等待启动`)
     })()
   }, [addLog])
