@@ -6,8 +6,16 @@
 //   reply_message  → device.sendMessage()           （当前会话直接发送）
 
 import { DesktopDevice } from '../device'
-import { TaskItem, AddFriendPayload, SendMessagePayload, AutomationConfig } from './task-types'
+import {
+  TaskItem,
+  AddFriendPayload,
+  SendMessagePayload,
+  RemarkSwitchPayload,
+  AutomationConfig
+} from './task-types'
 import { delay } from '../rpa/util'
+import { buildAiRemark } from '../linghu/remark'
+import { CrmEvent } from '../linghu/events'
 
 export interface TaskExecutionResult {
   success: boolean
@@ -19,6 +27,8 @@ export interface TaskExecutorDeps {
   getDevice: (task: TaskItem) => Promise<DesktopDevice> | DesktopDevice
   /** 可选：自动化参数（回复延迟等）。 */
   getAutomation?: () => AutomationConfig
+  /** 可选：CRM 事件上报回调（由编排器注入）。 */
+  reportEvent?: (event: CrmEvent, payload?: Record<string, unknown>) => Promise<void>
 }
 
 export class TaskExecutor {
@@ -33,7 +43,25 @@ export class TaskExecutor {
         if (!p?.target) return { success: false, message: '缺少目标（微信号/手机号）' }
         if (!device.addFriend)
           return { success: false, message: '当前设备不支持加好友（仅 RPADevice）' }
-        const r = await device.addFriend(p.target, p.verifyMessage, p.remark)
+
+        // 若 payload 有 leadId 但无 remark，自动生成 A-{leadId} 备注
+        const remark = p.remark ?? (p.leadId ? buildAiRemark(p.leadId) : undefined)
+
+        const r = await device.addFriend(p.target, p.verifyMessage, remark)
+
+        // 成功后上报事件
+        if (r.success) {
+          await this.deps.reportEvent?.('ADD_REQUEST_SENT', {
+            leadId: p.leadId,
+            remark
+          })
+        } else {
+          await this.deps.reportEvent?.('FRIEND_ADD_FAILED', {
+            leadId: p.leadId,
+            target: p.target,
+            error: r.error
+          })
+        }
         return { success: r.success, message: r.error }
       }
 
@@ -56,6 +84,45 @@ export class TaskExecutor {
         await this.applyReplyDelay()
         // 默认目标已在当前会话，直接发送。
         await device.sendMessage(p.message)
+        await this.deps.reportEvent?.('REPLY_SENT', { message: p.message.slice(0, 80) })
+        return { success: true }
+      }
+
+      case 'remark_switch': {
+        // Phase 5 将在此实现完整 A-→R- 转人工流程
+        const p = task.payload as RemarkSwitchPayload
+        if (!p?.leadId) return { success: false, message: '缺少线索 ID' }
+        // 占位：直接上报转人工完成（真机动作由 Phase 5 实现）
+        await this.deps.reportEvent?.('REMARK_CHANGED_A_TO_R', { leadId: p.leadId })
+        return { success: true, message: 'remark_switch placeholder (Phase 5)' }
+      }
+
+      case 'voice_process': {
+        // CR-01 搁置：兜底转人工，不做音频采集
+        await this.deps.reportEvent?.('VOICE_ESCALATE_TO_HUMAN', {
+          taskId: task.id,
+          hint: '请改文字沟通'
+        })
+        return { success: true, message: '语音已转人工兜底（音频采集未启用）' }
+      }
+
+      case 'first_contact': {
+        const p = task.payload as SendMessagePayload
+        if (!p?.message) return { success: false, message: '缺少破冰消息内容' }
+        await this.applyReplyDelay()
+        await device.sendMessage(p.message)
+        await this.deps.reportEvent?.('FIRST_CONTACT_SENT', { message: p.message.slice(0, 80) })
+        return { success: true }
+      }
+
+      case 'reopen': {
+        // 重开对话：发送预设重开话术
+        const p = task.payload as SendMessagePayload
+        if (!p?.message) return { success: false, message: '缺少重开消息内容' }
+        await device.sendMessage(p.message)
+        await this.deps.reportEvent?.('REOPEN_TRIGGERED', {
+          leadId: (task.payload as Record<string, unknown>).leadId
+        })
         return { success: true }
       }
 

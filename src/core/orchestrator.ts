@@ -66,7 +66,8 @@ export class Orchestrator {
   constructor(private readonly opts: OrchestratorOptions) {
     const executor = new TaskExecutor({
       getDevice: () => opts.device,
-      getAutomation: opts.getAutomation
+      getAutomation: opts.getAutomation,
+      reportEvent: (event, payload) => opts.crm.reportEvent(event, payload)
     })
     this.scheduler = new TaskScheduler({
       store: opts.store,
