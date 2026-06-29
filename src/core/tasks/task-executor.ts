@@ -31,7 +31,8 @@ export class TaskExecutor {
       case 'add_friend': {
         const p = task.payload as AddFriendPayload
         if (!p?.target) return { success: false, message: '缺少目标（微信号/手机号）' }
-        if (!device.addFriend) return { success: false, message: '当前设备不支持加好友（仅 RPADevice）' }
+        if (!device.addFriend)
+          return { success: false, message: '当前设备不支持加好友（仅 RPADevice）' }
         const r = await device.addFriend(p.target, p.verifyMessage, p.remark)
         return { success: r.success, message: r.error }
       }

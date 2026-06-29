@@ -1,6 +1,11 @@
 import { intToRGBA, Jimp } from 'jimp'
 import { desktopCapturer, screen } from 'electron'
-import { getWindowInfo, getWechatWindowInfo, getWindowInfoByTitle, getActiveWindowInfo } from './window-utils'
+import {
+  getWindowInfo,
+  getWechatWindowInfo,
+  getWindowInfoByTitle,
+  getActiveWindowInfo
+} from './window-utils'
 import { AppType, ScreenRect } from './types'
 
 const IS_MAC = process.platform === 'darwin'

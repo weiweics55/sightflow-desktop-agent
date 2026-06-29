@@ -10,7 +10,14 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } from 'fs'
 import { join } from 'path'
 import { CrmClient, MessageAnalysisResult } from './crm-client'
-import { TaskItem, TaskStatus, createTask, TaskType, TaskPayload, TaskPriority } from '../tasks/task-types'
+import {
+  TaskItem,
+  TaskStatus,
+  createTask,
+  TaskType,
+  TaskPayload,
+  TaskPriority
+} from '../tasks/task-types'
 import { AppType } from '../rpa/types'
 
 export interface MockCrmDeps {

@@ -158,7 +158,10 @@ export class TaskScheduler {
     const auto = this.getAutomation?.()
     if (!auto) return true
 
-    if (auto.dailyAddLimit > 0 && this.store.countCompletedToday('add_friend') >= auto.dailyAddLimit) {
+    if (
+      auto.dailyAddLimit > 0 &&
+      this.store.countCompletedToday('add_friend') >= auto.dailyAddLimit
+    ) {
       if (!this.addLimitLogged) {
         this.log(`已达单日好友添加上限（${auto.dailyAddLimit}），暂停加好友`)
         this.addLimitLogged = true

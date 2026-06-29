@@ -7,7 +7,12 @@
 import { AIClient } from '../ai-client'
 import { AppType, ScreenRect } from './types'
 import { captureWechatWindow, captureWindowByTitle, captureActiveWindow } from './screenshot-utils'
-import { getWindowInfo, getWindowInfoSync, getWindowInfoByTitle, getActiveWindowInfo } from './window-utils'
+import {
+  getWindowInfo,
+  getWindowInfoSync,
+  getWindowInfoByTitle,
+  getActiveWindowInfo
+} from './window-utils'
 
 const IS_WINDOWS = process.platform === 'win32'
 
@@ -36,12 +41,12 @@ export interface LayoutCache {
   messageInputArea: LayoutAreaItem | null // 文字输入框（chatMainArea 底边 → 窗口底边）
 
   // ── 添加好友 UI 元素（detectAddFriend*） ──
-  addFriendPlusBtn: LayoutAreaItem | null    // + 按钮
-  addFriendMenuItem: LayoutAreaItem | null   // "添加朋友"菜单项
-  addFriendSearchBox: LayoutAreaItem | null  // 搜索输入框（添加朋友界面）
-  addFriendSearchBtn: LayoutAreaItem | null  // 搜索按钮（添加朋友界面）
-  addToContactsBtn: LayoutAreaItem | null    // "添加到通讯录"按钮
-  addFriendDialogCache: FriendRequestDialogElements | null  // 申请添加朋友对话框元素
+  addFriendPlusBtn: LayoutAreaItem | null // + 按钮
+  addFriendMenuItem: LayoutAreaItem | null // "添加朋友"菜单项
+  addFriendSearchBox: LayoutAreaItem | null // 搜索输入框（添加朋友界面）
+  addFriendSearchBtn: LayoutAreaItem | null // 搜索按钮（添加朋友界面）
+  addToContactsBtn: LayoutAreaItem | null // "添加到通讯录"按钮
+  addFriendDialogCache: FriendRequestDialogElements | null // 申请添加朋友对话框元素
 
   timestamp: number
   appType: AppType
@@ -350,7 +355,10 @@ export async function getUnreadArea(
   // 有完整 VLM bbox 缓存直接返回。box-select 写入的 rect-only 区域不能用于红点 bbox 检测。
   if (cache?.chatEntranceArea?.bbox && cache?.firstContact?.bbox) {
     return {
-      chatEntranceArea: { bbox: cache.chatEntranceArea.bbox, coordinates: cache.chatEntranceArea.coordinates },
+      chatEntranceArea: {
+        bbox: cache.chatEntranceArea.bbox,
+        coordinates: cache.chatEntranceArea.coordinates
+      },
       firstContact: { bbox: cache.firstContact.bbox, coordinates: cache.firstContact.coordinates }
     }
   }
@@ -578,7 +586,11 @@ export async function detectAddFriendPlusButton(
   if (cached?.addFriendPlusBtn) {
     const windowInfo = getWindowInfoSync(appType)
     if (windowInfo?.bounds && windowInfo?.scaleFactor && cached.addFriendPlusBtn.bbox) {
-      const coords = bboxToScreenCoords(cached.addFriendPlusBtn.bbox, windowInfo.bounds, windowInfo.scaleFactor)
+      const coords = bboxToScreenCoords(
+        cached.addFriendPlusBtn.bbox,
+        windowInfo.bounds,
+        windowInfo.scaleFactor
+      )
       console.log('[VisionUtils] + 按钮（缓存命中）:', coords)
       return { success: true, coordinates: coords }
     }
@@ -606,7 +618,7 @@ export async function detectAddFriendPlusButton(
       '',
       '## 你的任务',
       '在截图中找到中间栏顶部的「+」加号按钮（在搜索框右侧），用 <point>x,y</point> 返回它的中心点坐标（0-1000 归一化）。',
-      '只返回一个 <point> 标签。',
+      '只返回一个 <point> 标签。'
     ].join('\\n')
 
     console.log('[VisionUtils] VLM 检测 + 按钮...')
@@ -617,10 +629,14 @@ export async function detectAddFriendPlusButton(
     const { bounds, scaleFactor } = windowInfo
     const coordinates = pointToScreenCoords(point, bounds, scaleFactor)
     console.log('[VisionUtils] + 按钮坐标:', coordinates)
-    const cache = getLayoutCache(appType) || {} as LayoutCache
+    const cache = getLayoutCache(appType) || ({} as LayoutCache)
     setLayoutCache(appType, {
       ...cache,
-      addFriendPlusBtn: { bbox: [point[0], point[1], point[0], point[1]], coordinates, source: 'vlm' },
+      addFriendPlusBtn: {
+        bbox: [point[0], point[1], point[0], point[1]],
+        coordinates,
+        source: 'vlm'
+      },
       timestamp: Date.now(),
       appType
     })
@@ -664,7 +680,7 @@ export async function detectAddFriendMenuItem(
       '',
       '## 你的任务',
       '在截图中找到「添加朋友」菜单项，用 <point>x,y</point> 返回它的中心点坐标（0-1000 归一化）。',
-      '只返回一个 <point> 标签。如果找不到，返回 <point>0,0</point>。',
+      '只返回一个 <point> 标签。如果找不到，返回 <point>0,0</point>。'
     ].join('\\n')
 
     console.log('[VisionUtils] VLM 检测菜单项...')
@@ -677,10 +693,14 @@ export async function detectAddFriendMenuItem(
     const { bounds, scaleFactor } = windowInfo
     const coordinates = pointToScreenCoords(point, bounds, scaleFactor)
     console.log('[VisionUtils] 添加朋友菜单坐标:', coordinates)
-    const cache = getLayoutCache(appType) || {} as LayoutCache
+    const cache = getLayoutCache(appType) || ({} as LayoutCache)
     setLayoutCache(appType, {
       ...cache,
-      addFriendMenuItem: { bbox: [point[0], point[1], point[0], point[1]], coordinates, source: 'vlm' },
+      addFriendMenuItem: {
+        bbox: [point[0], point[1], point[0], point[1]],
+        coordinates,
+        source: 'vlm'
+      },
       timestamp: Date.now(),
       appType
     })
@@ -695,7 +715,12 @@ export async function detectAddFriendMenuItem(
 export async function detectAddFriendSearchBox(
   aiClient: AIClient,
   appType: AppType
-): Promise<{ success: boolean; coordinates?: [number, number]; searchButtonCoords?: [number, number]; error?: string }> {
+): Promise<{
+  success: boolean
+  coordinates?: [number, number]
+  searchButtonCoords?: [number, number]
+  error?: string
+}> {
   // 添加朋友界面是独立子窗口，不使用主窗口缓存
   try {
     const ADD_FRIEND_TITLES = ['添加朋友']
@@ -716,7 +741,7 @@ export async function detectAddFriendSearchBox(
       '## 你的任务',
       '1. 找到搜索输入框（写有"微信号/手机号"占位文字），用 <bbox>x1,y1,x2,y2</bbox> 框选（0-1000 归一化）',
       '2. 找到「搜索」按钮，用 <point>x,y</point> 返回它的中心坐标',
-      '先返回 bbox 标签，再返回 point 标签。',
+      '先返回 bbox 标签，再返回 point 标签。'
     ].join('\\n')
 
     console.log('[VisionUtils] VLM 检测添加朋友界面...')
@@ -733,7 +758,7 @@ export async function detectAddFriendSearchBox(
       searchButtonCoords = pointToScreenCoords(point, bounds, scaleFactor)
     }
     console.log('[VisionUtils] 搜索框坐标:', coordinates, '搜索按钮:', searchButtonCoords)
-    const cache = getLayoutCache(appType) || {} as LayoutCache
+    const cache = getLayoutCache(appType) || ({} as LayoutCache)
     const updated: LayoutCache = {
       ...cache,
       addFriendSearchBox: { bbox: bboxes[0], coordinates, source: 'vlm' },
@@ -741,7 +766,11 @@ export async function detectAddFriendSearchBox(
       appType
     }
     if (searchButtonCoords) {
-      updated.addFriendSearchBtn = { bbox: [0, 0, 0, 0], coordinates: searchButtonCoords, source: 'vlm' }
+      updated.addFriendSearchBtn = {
+        bbox: [0, 0, 0, 0],
+        coordinates: searchButtonCoords,
+        source: 'vlm'
+      }
     }
     setLayoutCache(appType, updated)
     return { success: true, coordinates, searchButtonCoords }
@@ -765,7 +794,12 @@ export async function analyzeAddFriendResult(
     const ADD_FRIEND_TITLES = ['添加朋友']
     const screenshotResult = await captureWindowByTitle(ADD_FRIEND_TITLES)
     if (!screenshotResult.success || !screenshotResult.screenshotBase64) {
-      return { success: false, resultType: 'unknown', description: '', error: screenshotResult.error || '截图失败' }
+      return {
+        success: false,
+        resultType: 'unknown',
+        description: '',
+        error: screenshotResult.error || '截图失败'
+      }
     }
     const prompt = [
       '你是一个微信桌面端分析专家。',
@@ -781,7 +815,7 @@ export async function analyzeAddFriendResult(
       '5. 加载中 — 界面还在显示搜索框或加载动画',
       '',
       '## 你的任务',
-      '分析截图并返回JSON: {"resultType":"found|not_found|already_friend|already_sent|loading|unknown","description":"简短中文描述"}',
+      '分析截图并返回JSON: {"resultType":"found|not_found|already_friend|already_sent|loading|unknown","description":"简短中文描述"}'
     ].join('\\n')
 
     console.log('[VisionUtils] VLM 分析搜索结果...')
@@ -792,19 +826,36 @@ export async function analyzeAddFriendResult(
       try {
         const parsed = JSON.parse(jsonMatch[0])
         return { success: true, ...parsed }
-      } catch { /* fall through */ }
+      } catch {
+        /* fall through */
+      }
     }
     const text = vlmResult.toLowerCase()
     if (text.includes('found') || text.includes('找到') || text.includes('添加到通讯录')) {
       return { success: true, resultType: 'found', description: '已找到该用户' }
     }
-    if (text.includes('not_found') || text.includes('不存在') || text.includes('未找到') || text.includes('无法找到')) {
+    if (
+      text.includes('not_found') ||
+      text.includes('不存在') ||
+      text.includes('未找到') ||
+      text.includes('无法找到')
+    ) {
       return { success: true, resultType: 'not_found', description: '未找到该用户' }
     }
-    if (text.includes('already_friend') || text.includes('已添加') || text.includes('已是好友') || text.includes('发消息')) {
+    if (
+      text.includes('already_friend') ||
+      text.includes('已添加') ||
+      text.includes('已是好友') ||
+      text.includes('发消息')
+    ) {
       return { success: true, resultType: 'already_friend', description: '已经是好友关系' }
     }
-    if (text.includes('already_sent') || text.includes('已发送') || text.includes('等待验证') || text.includes('已申请')) {
+    if (
+      text.includes('already_sent') ||
+      text.includes('已发送') ||
+      text.includes('等待验证') ||
+      text.includes('已申请')
+    ) {
       return { success: true, resultType: 'already_sent', description: '好友申请已发送' }
     }
     if (text.includes('loading') || text.includes('加载') || text.includes('搜索中')) {
@@ -812,7 +863,12 @@ export async function analyzeAddFriendResult(
     }
     return { success: true, resultType: 'unknown', description: vlmResult.slice(0, 200) }
   } catch (error: any) {
-    return { success: false, resultType: 'unknown', description: '', error: error?.message || String(error) }
+    return {
+      success: false,
+      resultType: 'unknown',
+      description: '',
+      error: error?.message || String(error)
+    }
   }
 }
 
@@ -842,7 +898,7 @@ export async function detectAddToContactsButton(
       '',
       '## 你的任务',
       '找到绿色的「添加到通讯录」按钮，用 <point>x,y</point> 返回它的中心坐标（0-1000 归一化）。',
-      '如果找不到该按钮，返回 <point>0,0</point>。',
+      '如果找不到该按钮，返回 <point>0,0</point>。'
     ].join('\\n')
 
     console.log('[VisionUtils] VLM 检测添加到通讯录按钮...')
@@ -856,10 +912,14 @@ export async function detectAddToContactsButton(
     const scaleFactor = windowInfo.display.scaleFactor
     const coordinates = pointToScreenCoords(point, bounds, scaleFactor)
     console.log('[VisionUtils] 添加到通讯录按钮坐标:', coordinates)
-    const cache = getLayoutCache(appType) || {} as LayoutCache
+    const cache = getLayoutCache(appType) || ({} as LayoutCache)
     setLayoutCache(appType, {
       ...cache,
-      addToContactsBtn: { bbox: [point[0], point[1], point[0], point[1]], coordinates, source: 'vlm' },
+      addToContactsBtn: {
+        bbox: [point[0], point[1], point[0], point[1]],
+        coordinates,
+        source: 'vlm'
+      },
       timestamp: Date.now(),
       appType
     })
@@ -903,7 +963,7 @@ export async function detectFriendRequestDialog(
       '2. 用 <bbox>x1,y1,x2,y2</bbox> 框选备注输入框，找不到则输出 <bbox>0,0,0,0</bbox>',
       '3. 用 <point>x,y</point> 返回「取消」按钮中心坐标',
       '4. 用 <point>x,y</point> 返回「确定」按钮中心坐标',
-      '按 bbox, bbox, point, point 顺序输出。',
+      '按 bbox, bbox, point, point 顺序输出。'
     ].join('\\n')
 
     console.log('[VisionUtils] VLM 检测申请添加朋友对话框...')
@@ -941,10 +1001,12 @@ export async function detectFriendRequestDialog(
     }
 
     const elements: FriendRequestDialogElements = {
-      verifyInputBox, remarkInputBox, sendButton,
+      verifyInputBox,
+      remarkInputBox,
+      sendButton,
       dialogArea: { bbox: bboxes[0] }
     }
-    const cache = getLayoutCache(appType) || {} as LayoutCache
+    const cache = getLayoutCache(appType) || ({} as LayoutCache)
     setLayoutCache(appType, {
       ...cache,
       addFriendDialogCache: elements,

@@ -56,7 +56,10 @@ export class AIClient {
    * 发送截图给 AI，获取聊天回复
    * memoryCards: 运行时注入的经验卡片（工作记忆），拼入 system prompt
    */
-  async getReply(screenshotBase64: string, memoryCards?: MemoryCardBrief[]): Promise<string | null> {
+  async getReply(
+    screenshotBase64: string,
+    memoryCards?: MemoryCardBrief[]
+  ): Promise<string | null> {
     const startTime = Date.now()
     try {
       console.log('[AIClient] getReply 开始...')
@@ -97,9 +100,7 @@ export class AIClient {
    * 纯文本调用（不带图片）— 用于 testConnection 等
    */
   async callText(userMessage: string): Promise<string> {
-    const data = await this.callAPI([
-      { role: 'user', content: userMessage }
-    ])
+    const data = await this.callAPI([{ role: 'user', content: userMessage }])
     return this.extractText(data)
   }
 
@@ -134,9 +135,7 @@ export class AIClient {
     imageBase64: string
   ): Promise<string> {
     const rawBase64 = this.stripBase64Prefix(imageBase64)
-    const imageUrl = rawBase64.startsWith('http')
-      ? rawBase64
-      : `data:image/png;base64,${rawBase64}`
+    const imageUrl = rawBase64.startsWith('http') ? rawBase64 : `data:image/png;base64,${rawBase64}`
 
     const data = await this.callAPI([
       { role: 'system', content: systemPrompt },

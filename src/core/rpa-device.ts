@@ -9,7 +9,14 @@ import { AIClient } from './ai-client'
 import { AppType } from './rpa/types'
 import { BBox } from './rpa/vision-utils'
 import { captureChatMainArea } from './rpa/screenshot-utils'
-import { sendReplyAction, activeUnreadByClickAction, clickUnreadContactAction, createAddFriendSteps, sendFriendRequestAction, sendMessageToTargetAction } from './rpa/input-utils'
+import {
+  sendReplyAction,
+  activeUnreadByClickAction,
+  clickUnreadContactAction,
+  createAddFriendSteps,
+  sendFriendRequestAction,
+  sendMessageToTargetAction
+} from './rpa/input-utils'
 import {
   hasUnreadMessage as hasUnreadMessageDetect,
   isChatContactUnread as isChatContactUnreadDetect
@@ -75,7 +82,8 @@ export class RPADevice implements DesktopDevice {
       // 提前校验应用窗口，避免大模型成本和迷惑性报错
       const windowInfo = await getWechatWindowInfo(this.appType)
       if (!windowInfo) {
-        const appName = this.appType === 'wechat' ? '微信' : (this.appType === 'wework' ? '企业微信' : 'WhatsApp')
+        const appName =
+          this.appType === 'wechat' ? '微信' : this.appType === 'wework' ? '企业微信' : 'WhatsApp'
         return { success: false, error: `未找到${appName}窗口，请确保已打开且未被完全遮挡/最小化` }
       }
 
@@ -101,9 +109,10 @@ export class RPADevice implements DesktopDevice {
           firstContact: unreadResult.value.firstContact?.coordinates
         })
       } else {
-        const error = unreadResult.status === 'rejected'
-          ? unreadResult.reason
-          : (unreadResult.value as any)?.error
+        const error =
+          unreadResult.status === 'rejected'
+            ? unreadResult.reason
+            : (unreadResult.value as any)?.error
         console.error('[RPADevice] 未读区域检测失败:', error)
       }
 
@@ -122,9 +131,10 @@ export class RPADevice implements DesktopDevice {
           console.warn('[RPADevice] 输入框反推失败')
         }
       } else {
-        const error = layoutResult.status === 'rejected'
-          ? layoutResult.reason
-          : (layoutResult.value as any)?.error
+        const error =
+          layoutResult.status === 'rejected'
+            ? layoutResult.reason
+            : (layoutResult.value as any)?.error
         console.warn('[RPADevice] 主布局检测失败（非致命）:', error)
       }
 
@@ -296,10 +306,13 @@ export class RPADevice implements DesktopDevice {
     await clickUnreadContactAction([x, y])
   }
 
-
   // ── 添加好友流程 ──
 
-  async addFriend(searchQuery: string, verifyMessage?: string, remark?: string): Promise<{ success: boolean; error?: string }> {
+  async addFriend(
+    searchQuery: string,
+    verifyMessage?: string,
+    remark?: string
+  ): Promise<{ success: boolean; error?: string }> {
     if (!this.aiClient) {
       return { success: false, error: 'AI Client 未初始化' }
     }
@@ -359,14 +372,23 @@ export class RPADevice implements DesktopDevice {
           console.log('[RPADevice] --- Step 7: VLM 定位添加到通讯录按钮 ---')
           const btnResult = await detectAddToContactsButton(this.aiClient!, this.appType)
           if (!btnResult.success || !btnResult.coordinates) {
-            result = { success: false, error: `未检测到添加到通讯录按钮: ${btnResult.error || '未知'}` }
+            result = {
+              success: false,
+              error: `未检测到添加到通讯录按钮: ${btnResult.error || '未知'}`
+            }
             return result
           }
           const addBtnCoords = btnResult.coordinates
           console.log('[RPADevice] 添加到通讯录按钮坐标:', addBtnCoords)
 
           console.log('[RPADevice] --- Step 8: 点击按钮 + 填写申请对话框 ---')
-          await sendFriendRequestAction(verifyMessage, remark, this.aiClient, this.appType, addBtnCoords)
+          await sendFriendRequestAction(
+            verifyMessage,
+            remark,
+            this.aiClient,
+            this.appType,
+            addBtnCoords
+          )
           result = { success: true, error: undefined }
           return result
         }
@@ -376,7 +398,7 @@ export class RPADevice implements DesktopDevice {
           return result
         case 'loading':
           console.log('[RPADevice] 搜索结果加载中，再等2秒...')
-          await new Promise(r => setTimeout(r, 2000))
+          await new Promise((r) => setTimeout(r, 2000))
           const retry = await analyzeAddFriendResult(this.aiClient!, this.appType)
           if (retry.resultType === 'found') {
             const btnResult2 = await detectAddToContactsButton(this.aiClient!, this.appType)
@@ -384,7 +406,13 @@ export class RPADevice implements DesktopDevice {
               result = { success: false, error: '重试后仍未检测到添加到通讯录按钮' }
               return result
             }
-            await sendFriendRequestAction(verifyMessage, remark, this.aiClient, this.appType, btnResult2.coordinates)
+            await sendFriendRequestAction(
+              verifyMessage,
+              remark,
+              this.aiClient,
+              this.appType,
+              btnResult2.coordinates
+            )
             result = { success: true }
             return result
           }
@@ -406,5 +434,4 @@ export class RPADevice implements DesktopDevice {
       steps.closeDialogs()
     }
   }
-
 }

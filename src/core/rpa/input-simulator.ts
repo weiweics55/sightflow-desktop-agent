@@ -111,7 +111,7 @@ function tryLoadNativeHkm(): boolean {
         setMouseSpeed: lib.func('HKMSetMouseSpeed', 'bool', ['void*', 'uint32']),
         delayRnd: lib.func('HKMDelayRnd', 'bool', ['void*', 'uint32', 'uint32']),
         getVersion: lib.func('HKMGetVersion', 'uint32', []),
-        getError: lib.func('HKMGetError', 'uint32', ['void*']),
+        getError: lib.func('HKMGetError', 'uint32', ['void*'])
       }
       console.log('[HardwareProvider] 已通过 koffi 加载 wyhkm.dll')
       return true
@@ -144,7 +144,9 @@ class HardwareProvider implements IInputSimulator {
   private _isInitialized = false
   private hkmData: any = null
 
-  get isInitialized(): boolean { return this._isInitialized }
+  get isInitialized(): boolean {
+    return this._isInitialized
+  }
 
   async initAsync(): Promise<void> {
     if (this._isInitialized) return
@@ -163,10 +165,10 @@ class HardwareProvider implements IInputSimulator {
 
       // 1. 搜索设备
       let deviceId = nativeHkm.searchDevice(WildcardVidPid, WildcardVidPid, HDT_KM)
-      if (deviceId === 0xFFFFFFFF) {
+      if (deviceId === 0xffffffff) {
         deviceId = nativeHkm.searchDevice(WildcardVidPid, WildcardVidPid, HDT_ALL)
       }
-      if (deviceId === 0xFFFFFFFF) {
+      if (deviceId === 0xffffffff) {
         console.warn('[HardwareProvider] 无涯键鼠盒子未检测到')
         return
       }
@@ -303,11 +305,11 @@ class SystemProvider implements IInputSimulator {
     // RobotJS keyTap with modifiers
     if (mods.length > 0) {
       // Fallback: simulate with keyToggle
-      mods.forEach(m => this.robot.keyToggle(m, 'down'))
+      mods.forEach((m) => this.robot.keyToggle(m, 'down'))
       await delay(30)
       this.robot.keyTap(key)
       await delay(30)
-      mods.reverse().forEach(m => this.robot.keyToggle(m, 'up'))
+      mods.reverse().forEach((m) => this.robot.keyToggle(m, 'up'))
     } else {
       this.robot.keyTap(key)
     }
@@ -340,8 +342,12 @@ export class InputSimulator implements IInputSimulator {
     this.provider = this.systemProvider
   }
 
-  get mode(): InputSimulationMode { return this._mode }
-  get isInitialized(): boolean { return this.provider.isInitialized }
+  get mode(): InputSimulationMode {
+    return this._mode
+  }
+  get isInitialized(): boolean {
+    return this.provider.isInitialized
+  }
 
   /**
    * 初始化——优先尝试硬件，失败自动降级到系统接口

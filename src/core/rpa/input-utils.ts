@@ -43,15 +43,17 @@ async function humanLikeMove(
   // 生成贝塞尔曲线控制点 (Cubic Bezier)
   const ctrl1X = startPos.x + dx * Math.random() * 0.5 + (Math.random() - 0.5) * distance * 0.2
   const ctrl1Y = startPos.y + dy * Math.random() * 0.5 + (Math.random() - 0.5) * distance * 0.2
-  const ctrl2X = startPos.x + dx * (0.5 + Math.random() * 0.5) + (Math.random() - 0.5) * distance * 0.2
-  const ctrl2Y = startPos.y + dy * (0.5 + Math.random() * 0.5) + (Math.random() - 0.5) * distance * 0.2
+  const ctrl2X =
+    startPos.x + dx * (0.5 + Math.random() * 0.5) + (Math.random() - 0.5) * distance * 0.2
+  const ctrl2Y =
+    startPos.y + dy * (0.5 + Math.random() * 0.5) + (Math.random() - 0.5) * distance * 0.2
 
   for (let i = 1; i <= steps; i++) {
     const t = i / steps
-    
+
     // 匀速转非线性 (Ease Out)
     const easeT = t * (2 - t)
-    
+
     const mt = 1 - easeT
     const mt2 = mt * mt
     const mt3 = mt2 * mt
@@ -59,8 +61,10 @@ async function humanLikeMove(
     const easeT3 = easeT2 * easeT
 
     // 贝塞尔曲线公式计算
-    const x = mt3 * startPos.x + 3 * mt2 * easeT * ctrl1X + 3 * mt * easeT2 * ctrl2X + easeT3 * targetX
-    const y = mt3 * startPos.y + 3 * mt2 * easeT * ctrl1Y + 3 * mt * easeT2 * ctrl2Y + easeT3 * targetY
+    const x =
+      mt3 * startPos.x + 3 * mt2 * easeT * ctrl1X + 3 * mt * easeT2 * ctrl2X + easeT3 * targetX
+    const y =
+      mt3 * startPos.y + 3 * mt2 * easeT * ctrl1Y + 3 * mt * easeT2 * ctrl2Y + easeT3 * targetY
 
     // 加入随机细微抖动 (±1像素)
     const jitterX = i === steps ? 0 : (Math.random() - 0.5) * 2
@@ -71,7 +75,7 @@ async function humanLikeMove(
     // 变频延迟，模拟人类微停顿
     let stepDelay = baseDelay + Math.random() * 2
     if (i > steps * 0.8) stepDelay += 2
-    
+
     await delay(stepDelay)
   }
 }
@@ -110,7 +114,10 @@ const getWeChatInputPosition = (bounds: any, scaleFactor: number) => {
   if (IS_WINDOWS) {
     const baseInputX = Math.round((bounds.x + bounds.width - 150) * scaleFactor)
     const baseInputY = Math.round((bounds.y + bounds.height - 40) * scaleFactor)
-    return { inputX: baseInputX + (Math.random() - 0.5) * 20, inputY: baseInputY - Math.random() * 5 }
+    return {
+      inputX: baseInputX + (Math.random() - 0.5) * 20,
+      inputY: baseInputY - Math.random() * 5
+    }
   }
   const baseInputX = bounds.x + bounds.width - 250
   const baseInputY = bounds.y + bounds.height - 20
@@ -314,9 +321,7 @@ export async function activeUnreadByClickAction(
  *
  * 参考 whatsapp-agent-demo 的 clickUnreadContact
  */
-export async function clickUnreadContactAction(
-  coordinates: [number, number]
-): Promise<void> {
+export async function clickUnreadContactAction(coordinates: [number, number]): Promise<void> {
   const robot = getRobot()
   if (!robot) return
 
@@ -335,7 +340,6 @@ export async function clickUnreadContactAction(
   console.log('[clickUnreadContact] 点击完成')
   await randomDelayIn(150, 250)
 }
-
 
 // ── 仿人化打字：优先硬件 USB 输出，降级用剪切板粘贴 ──
 
@@ -366,7 +370,6 @@ export async function humanLikeType(text: string): Promise<void> {
   await delay(80 + Math.random() * 100)
   console.log('[humanLikeType] 粘贴完成')
 }
-
 
 // ═══════════════════════════════════════════════════
 // 添加好友流程
@@ -412,8 +415,10 @@ export function createAddFriendSteps(): AddFriendSteps {
     async typeSearchQuery(query: string): Promise<void> {
       if (!robot) throw new Error('RobotJS 未初始化')
       console.log('[addFriend] Step 4: 输入搜索词:', query)
-      robot.keyTap('a', ['control']); await delay(80)
-      robot.keyTap('backspace'); await delay(120)
+      robot.keyTap('a', ['control'])
+      await delay(80)
+      robot.keyTap('backspace')
+      await delay(120)
       await humanLikeType(query)
       await delay(400)
     },
@@ -458,7 +463,10 @@ export async function sendFriendRequestAction(
     robot.mouseClick('left')
   } else {
     console.log('[addFriend] Step 6: Tab 导航到添加按钮')
-    for (let i = 0; i < 3; i++) { robot.keyTap('tab'); await delay(150) }
+    for (let i = 0; i < 3; i++) {
+      robot.keyTap('tab')
+      await delay(150)
+    }
     robot.keyTap('enter')
   }
   await delay(1800)
@@ -477,7 +485,11 @@ export async function sendFriendRequestAction(
         verifyCoords = dialogResult.elements.verifyInputBox.coordinates
         remarkCoords = dialogResult.elements.remarkInputBox?.coordinates
         sendBtnCoords = dialogResult.elements.sendButton?.coordinates
-        console.log('[addFriend] 对话框元素:', { verify: verifyCoords, remark: remarkCoords, send: sendBtnCoords })
+        console.log('[addFriend] 对话框元素:', {
+          verify: verifyCoords,
+          remark: remarkCoords,
+          send: sendBtnCoords
+        })
       }
     } catch (err) {
       console.warn('[addFriend] VLM 对话框检测失败:', err)
@@ -490,12 +502,19 @@ export async function sendFriendRequestAction(
       console.log('[addFriend] Step 7: 点击备注输入框', remarkCoords)
       await humanLikeMove(remarkCoords[0], remarkCoords[1])
       await randomDelayIn(100, 180)
-      robot.mouseClick('left'); await delay(300)
-    } else { robot.keyTap('tab'); await delay(150) }
+      robot.mouseClick('left')
+      await delay(300)
+    } else {
+      robot.keyTap('tab')
+      await delay(150)
+    }
     console.log('[addFriend] 填写备注:', remark)
-    robot.keyTap('a', ['control']); await delay(80)
-    robot.keyTap('backspace'); await delay(100)
-    await humanLikeType(remark); await delay(400)
+    robot.keyTap('a', ['control'])
+    await delay(80)
+    robot.keyTap('backspace')
+    await delay(100)
+    await humanLikeType(remark)
+    await delay(400)
   }
 
   // 填写验证消息（后）
@@ -504,12 +523,16 @@ export async function sendFriendRequestAction(
       console.log('[addFriend] Step 8: 点击验证消息输入框', verifyCoords)
       await humanLikeMove(verifyCoords[0], verifyCoords[1])
       await randomDelayIn(100, 180)
-      robot.mouseClick('left'); await delay(300)
+      robot.mouseClick('left')
+      await delay(300)
     }
     console.log('[addFriend] 填写验证消息:', verifyMessage)
-    robot.keyTap('a', ['control']); await delay(80)
-    robot.keyTap('backspace'); await delay(120)
-    await humanLikeType(verifyMessage); await delay(400)
+    robot.keyTap('a', ['control'])
+    await delay(80)
+    robot.keyTap('backspace')
+    await delay(120)
+    await humanLikeType(verifyMessage)
+    await delay(400)
   }
 
   // 点击确定

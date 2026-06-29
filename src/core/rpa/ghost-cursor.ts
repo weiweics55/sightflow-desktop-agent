@@ -21,26 +21,50 @@ const IDLE_DURATION_MIN_MS = 30_000
 const IDLE_DURATION_MAX_MS = 120_000
 
 const rateState = {
-  opsThisMinute: 0, opsThisHour: 0, opsSinceLastIdle: 0,
-  minuteWindowStart: Date.now(), hourWindowStart: Date.now()
+  opsThisMinute: 0,
+  opsThisHour: 0,
+  opsSinceLastIdle: 0,
+  minuteWindowStart: Date.now(),
+  hourWindowStart: Date.now()
 }
 
 function checkRateLimit(): string | null {
   const now = Date.now()
-  if (now - rateState.minuteWindowStart >= 60_000) { rateState.minuteWindowStart = now; rateState.opsThisMinute = 0 }
-  if (now - rateState.hourWindowStart >= 3_600_000) { rateState.hourWindowStart = now; rateState.opsThisHour = 0 }
-  if (rateState.opsThisMinute >= MAX_PER_MINUTE) { const w = Math.ceil((60_000 - (now - rateState.minuteWindowStart)) / 1000); return `每分钟操作上限(${MAX_PER_MINUTE}次)，需等待${w}s` }
-  if (rateState.opsThisHour >= MAX_PER_HOUR) { const w = Math.ceil((3_600_000 - (now - rateState.hourWindowStart)) / 60_000); return `每小时操作上限(${MAX_PER_HOUR}次)，需等待${w}min` }
+  if (now - rateState.minuteWindowStart >= 60_000) {
+    rateState.minuteWindowStart = now
+    rateState.opsThisMinute = 0
+  }
+  if (now - rateState.hourWindowStart >= 3_600_000) {
+    rateState.hourWindowStart = now
+    rateState.opsThisHour = 0
+  }
+  if (rateState.opsThisMinute >= MAX_PER_MINUTE) {
+    const w = Math.ceil((60_000 - (now - rateState.minuteWindowStart)) / 1000)
+    return `每分钟操作上限(${MAX_PER_MINUTE}次)，需等待${w}s`
+  }
+  if (rateState.opsThisHour >= MAX_PER_HOUR) {
+    const w = Math.ceil((3_600_000 - (now - rateState.hourWindowStart)) / 60_000)
+    return `每小时操作上限(${MAX_PER_HOUR}次)，需等待${w}min`
+  }
   return null
 }
 
-function recordOperation(): void { rateState.opsThisMinute++; rateState.opsThisHour++; rateState.opsSinceLastIdle++ }
+function recordOperation(): void {
+  rateState.opsThisMinute++
+  rateState.opsThisHour++
+  rateState.opsSinceLastIdle++
+}
 
 async function maybeIdleInterval(): Promise<void> {
-  const threshold = IDLE_INTERVAL_OPS_MIN + Math.floor(Math.random() * (IDLE_INTERVAL_OPS_MAX - IDLE_INTERVAL_OPS_MIN + 1))
+  const threshold =
+    IDLE_INTERVAL_OPS_MIN +
+    Math.floor(Math.random() * (IDLE_INTERVAL_OPS_MAX - IDLE_INTERVAL_OPS_MIN + 1))
   if (rateState.opsSinceLastIdle >= threshold) {
-    const idleMs = IDLE_DURATION_MIN_MS + Math.random() * (IDLE_DURATION_MAX_MS - IDLE_DURATION_MIN_MS)
-    console.log(`[GhostCursor] 反检测: 随机空闲${(idleMs/1000).toFixed(0)}s (${rateState.opsSinceLastIdle}次操作后)`)
+    const idleMs =
+      IDLE_DURATION_MIN_MS + Math.random() * (IDLE_DURATION_MAX_MS - IDLE_DURATION_MIN_MS)
+    console.log(
+      `[GhostCursor] 反检测: 随机空闲${(idleMs / 1000).toFixed(0)}s (${rateState.opsSinceLastIdle}次操作后)`
+    )
     rateState.opsSinceLastIdle = 0
     await delay(Math.round(idleMs))
   }
@@ -49,7 +73,8 @@ async function maybeIdleInterval(): Promise<void> {
 // ==================== 对数正态分布延迟 (Box-Muller) ====================
 
 export function humanDelayMs(mu = 400, sigma = 0.3): number {
-  const u1 = 1.0 - Math.random(), u2 = 1.0 - Math.random()
+  const u1 = 1.0 - Math.random(),
+    u2 = 1.0 - Math.random()
   const normal = Math.sqrt(-2.0 * Math.log(u1)) * Math.sin(2.0 * Math.PI * u2)
   const logNormal = Math.exp(Math.log(mu) + sigma * normal)
   return Math.max(50, Math.min(5000, Math.round(logNormal)))
@@ -64,8 +89,10 @@ export function humanDelayMs(mu = 400, sigma = 0.3): number {
  * - 非线性时间步长：ease-in-out（加速→匀速→减速）
  */
 function generateBezierPath(
-  sx: number, sy: number,
-  ex: number, ey: number
+  sx: number,
+  sy: number,
+  ex: number,
+  ey: number
 ): Array<{ x: number; y: number }> {
   const dx = ex - sx
   const dy = ey - sy
@@ -76,7 +103,8 @@ function generateBezierPath(
 
   // 自适应控制点偏移：与距离成比例，偏右上弧线
   const maxOffset = Math.max(5, Math.min(dist * 0.22, 100))
-  const biasX = 0.25, biasY = -0.2
+  const biasX = 0.25,
+    biasY = -0.2
 
   const cp1x = sx + dx * 0.25 + (Math.random() - 0.5 + biasX) * maxOffset
   const cp1y = sy + dy * 0.25 + (Math.random() - 0.5 + biasY) * maxOffset
@@ -89,8 +117,11 @@ function generateBezierPath(
   for (let i = 0; i <= steps; i++) {
     const rawT = i / steps
     const t = rawT < 0.5 ? 2 * rawT * rawT : 1 - Math.pow(-2 * rawT + 2, 2) / 2
-    const mt = 1 - t, mt2 = mt * mt, mt3 = mt2 * mt
-    const t2 = t * t, t3 = t2 * t
+    const mt = 1 - t,
+      mt2 = mt * mt,
+      mt3 = mt2 * mt
+    const t2 = t * t,
+      t3 = t2 * t
 
     let cx = mt3 * sx + 3 * mt2 * t * cp1x + 3 * mt * t2 * cp2x + t3 * ex
     let cy = mt3 * sy + 3 * mt2 * t * cp1y + 3 * mt * t2 * cp2y + t3 * ey
@@ -130,7 +161,9 @@ export class GhostCursor {
     }
 
     const sp = this.robot.getMousePos()
-    const dx = targetX - sp.x, dy = targetY - sp.y, dist = Math.sqrt(dx * dx + dy * dy)
+    const dx = targetX - sp.x,
+      dy = targetY - sp.y,
+      dist = Math.sqrt(dx * dx + dy * dy)
 
     if (dist < 4) {
       this.simulator.moveMouseTo(Math.round(targetX), Math.round(targetY))
@@ -147,9 +180,12 @@ export class GhostCursor {
       const progress = i / path.length
       this.simulator.moveMouseTo(Math.round(p.x), Math.round(p.y))
       // 三段变速：加速段慢 → 匀速段快 → 减速段慢
-      const speedDelay = progress < 0.2 ? 8 + Math.random() * 10
-        : progress < 0.8 ? 2 + Math.random() * 5
-        : 6 + Math.random() * 12
+      const speedDelay =
+        progress < 0.2
+          ? 8 + Math.random() * 10
+          : progress < 0.8
+            ? 2 + Math.random() * 5
+            : 6 + Math.random() * 12
       await delay(Math.round(speedDelay))
     }
 
@@ -208,7 +244,7 @@ export class GhostCursor {
     return this.robot?.getMousePos() ?? { x: 0, y: 0 }
   }
 
-  dispose(): void { }
+  dispose(): void {}
 }
 
 let ghostInstance: GhostCursor | null = null
@@ -226,4 +262,10 @@ export function getRateLimitStats() {
     maxPerHour: MAX_PER_HOUR
   }
 }
-export function resetRateLimit(): void { rateState.opsThisMinute = 0; rateState.opsThisHour = 0; rateState.opsSinceLastIdle = 0; rateState.minuteWindowStart = Date.now(); rateState.hourWindowStart = Date.now() }
+export function resetRateLimit(): void {
+  rateState.opsThisMinute = 0
+  rateState.opsThisHour = 0
+  rateState.opsSinceLastIdle = 0
+  rateState.minuteWindowStart = Date.now()
+  rateState.hourWindowStart = Date.now()
+}
