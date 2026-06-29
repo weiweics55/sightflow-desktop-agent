@@ -3,12 +3,27 @@
 // 可插拔：本期默认走本地 MockCrmClient；配置了真实 baseUrl 时走 HttpCrmClient（占位实现）。
 
 import { TaskItem, TaskStatus } from '../tasks/task-types'
+import { CrmEvent } from '../linghu/events'
 
 export interface MessageAnalysisResult {
   /** CRM 分析用户消息后生成的回复话术（用于自动模式生成 reply_message 任务）。 */
   replyText?: string
   /** 可选：CRM 建议的下一步动作（如 click_user / mark_failed 等）。 */
   action?: string
+}
+
+/** 桌面端运行状态 */
+export type RunStatus = 'IDLE' | 'BUSY' | 'LIMIT_REACHED' | 'UI_ANOMALY'
+
+/** 心跳快照：发送给 CRM 的状态摘要 */
+export interface HeartbeatSnapshot {
+  status: RunStatus
+  queueDepth: number
+  addCompletedToday: number
+  addDailyLimit: number
+  currentTaskType?: string
+  windowHealthy: boolean
+  timestamp: number
 }
 
 export interface CrmClient {
@@ -20,6 +35,12 @@ export interface CrmClient {
   reportTaskResult(taskId: string, status: TaskStatus, message?: string): Promise<void>
   /** 发送聊天截图请求消息分析，返回生成的回复话术（双向交互）。 */
   analyzeMessage(chatBase64: string, target?: string): Promise<MessageAnalysisResult>
+  /** 上报结构化事件（替代把事件塞进 message）。 */
+  reportEvent(event: CrmEvent, payload?: Record<string, unknown>): Promise<void>
+  /** 发送 60s 运行状态心跳。 */
+  sendHeartbeat(snapshot: HeartbeatSnapshot): Promise<void>
+  /** 上传语音文件（CR-01 搁置占位，本轮不实现采集）。 */
+  uploadVoice?(voiceBase64: string, context?: string): Promise<string>
 }
 
 export interface CrmConfig {

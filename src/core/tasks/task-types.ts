@@ -8,7 +8,14 @@
 
 import { AppType } from '../rpa/types'
 
-export type TaskType = 'add_friend' | 'send_message' | 'reply_message'
+export type TaskType =
+  | 'add_friend'
+  | 'send_message'
+  | 'reply_message'
+  | 'first_contact'
+  | 'remark_switch'
+  | 'reopen'
+  | 'voice_process'
 
 export type TaskStatus = 'pending' | 'executing' | 'retrying' | 'completed' | 'failed'
 
@@ -23,6 +30,7 @@ export interface AddFriendPayload {
   target: string // 微信号 / 手机号
   verifyMessage?: string
   remark?: string
+  leadId?: string // 线索 ID，用于生成 AI 备注前缀 A-{leadId}
 }
 
 export interface SendMessagePayload {
@@ -31,7 +39,24 @@ export interface SendMessagePayload {
   message: string
 }
 
-export type TaskPayload = AddFriendPayload | SendMessagePayload
+export interface RemarkSwitchPayload {
+  leadId: string
+  oldPrefix: 'A' | 'R'
+  newPrefix: 'A' | 'R'
+  appointmentDetail?: string // 预约详情话术（转人工时发送收尾确认消息）
+}
+
+export interface ReopenPayload {
+  leadId: string
+  reason?: string
+}
+
+export type TaskPayload =
+  | AddFriendPayload
+  | SendMessagePayload
+  | RemarkSwitchPayload
+  | ReopenPayload
+  | Record<string, unknown> // voice_process 等占位类型
 
 export interface TaskItem {
   id: string
@@ -51,10 +76,14 @@ export interface TaskItem {
 export function defaultPriorityFor(type: TaskType): TaskPriority {
   switch (type) {
     case 'reply_message':
+    case 'first_contact':
       return TaskPriority.High
     case 'send_message':
+    case 'remark_switch':
       return TaskPriority.Normal
     case 'add_friend':
+    case 'reopen':
+    case 'voice_process':
     default:
       return TaskPriority.Low
   }

@@ -9,7 +9,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } from 'fs'
 import { join } from 'path'
-import { CrmClient, MessageAnalysisResult } from './crm-client'
+import { CrmClient, MessageAnalysisResult, HeartbeatSnapshot } from './crm-client'
 import {
   TaskItem,
   TaskStatus,
@@ -19,6 +19,7 @@ import {
   TaskPriority
 } from '../tasks/task-types'
 import { AppType } from '../rpa/types'
+import { CrmEvent } from '../linghu/events'
 
 export interface MockCrmDeps {
   /** 文件落点根目录（一般为 app.getPath('userData')）。 */
@@ -113,6 +114,35 @@ export class MockCrmClient implements CrmClient {
       // ignore
     }
     this.log(`上报任务结果 #${taskId}: ${status}${message ? ` - ${message}` : ''}`)
+  }
+
+  async reportEvent(event: CrmEvent, payload?: Record<string, unknown>): Promise<void> {
+    const line = JSON.stringify({
+      event,
+      payload: payload ?? {},
+      at: new Date().toISOString()
+    })
+    try {
+      appendFileSync(join(this.baseDir, 'crm-events.jsonl'), line + '\n', 'utf-8')
+    } catch {
+      // ignore
+    }
+    this.log(`事件上报: ${event}${payload ? ' ' + JSON.stringify(payload) : ''}`)
+  }
+
+  async sendHeartbeat(snapshot: HeartbeatSnapshot): Promise<void> {
+    const line = JSON.stringify({
+      ...snapshot,
+      at: new Date().toISOString()
+    })
+    try {
+      appendFileSync(join(this.baseDir, 'crm-heartbeat.jsonl'), line + '\n', 'utf-8')
+    } catch {
+      // ignore
+    }
+    this.log(
+      `心跳: ${snapshot.status} | 队列${snapshot.queueDepth} | 加好友${snapshot.addCompletedToday}/${snapshot.addDailyLimit}`
+    )
   }
 
   async analyzeMessage(chatBase64: string, target?: string): Promise<MessageAnalysisResult> {
