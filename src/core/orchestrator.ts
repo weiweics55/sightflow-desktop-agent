@@ -20,6 +20,7 @@ import { AppType } from './rpa/types'
 import { getWechatWindowInfo } from './rpa/window-utils'
 import { clearLayoutCache } from './rpa/vision-utils'
 import { delay } from './rpa/util'
+import { HeartbeatService } from './linghu/heartbeat'
 
 /** 运行模式：auto = 全自动任务编排；assisted = 仅监控聊天变化 + 上传 CRM 等人工指令。 */
 export type OperationMode = 'auto' | 'assisted'
@@ -62,6 +63,7 @@ export class Orchestrator {
   private reinitializing = false
   private checkingUnread = false
   private lastBounds: Bounds | null = null
+  private readonly heartbeat: HeartbeatService
 
   constructor(private readonly opts: OrchestratorOptions) {
     const executor = new TaskExecutor({
@@ -76,6 +78,26 @@ export class Orchestrator {
       log: (m) => this.log('thinking', m),
       runExclusive: (fn) => this.mutex.runExclusive(fn),
       getAutomation: opts.getAutomation
+    })
+
+    // Phase 3: 60s 运行状态心跳
+    this.heartbeat = new HeartbeatService({
+      collectInput: async () => {
+        const auto = opts.getAutomation?.() ?? {
+          dailyAddLimit: 0,
+          addIntervalMin: 0,
+          replyDelaySec: 0
+        }
+        const windowHealthy = (await opts.device.getWindowHealth?.()) ?? true
+        return {
+          queueDepth: this.scheduler.pendingCount,
+          addCompletedToday: opts.store.countCompletedToday('add_friend'),
+          addDailyLimit: auto.dailyAddLimit,
+          windowHealthy,
+          currentTaskType: this.scheduler.currentTaskType
+        }
+      },
+      sendHeartbeat: (snapshot) => opts.crm.sendHeartbeat(snapshot)
     })
   }
 
@@ -117,7 +139,10 @@ export class Orchestrator {
     // 2. 任务调度（含 CRM 拉取 + 处理）
     this.scheduler.start()
 
-    // 3 & 4. 并行检测定时器
+    // 3. 运行状态心跳（60s，独立定时器）
+    this.heartbeat.start()
+
+    // 4 & 5. 并行检测定时器
     this.windowTimer = setInterval(
       () => void this.checkWindowChange(),
       this.opts.windowCheckIntervalMs ?? 5000
@@ -134,6 +159,8 @@ export class Orchestrator {
   async stop(): Promise<void> {
     if (!this.running) return
     this.running = false
+
+    this.heartbeat.stop()
 
     if (this.windowTimer) {
       clearInterval(this.windowTimer)

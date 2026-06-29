@@ -80,6 +80,11 @@ export class TaskScheduler {
     return this.queue.length
   }
 
+  /** 当前正在执行的任务类型（无任务时返回 undefined），供心跳采集 busy 判定。 */
+  get currentTaskType(): string | undefined {
+    return this.currentTask?.type
+  }
+
   /** 入队（去重 + 持久化 pending）。返回 false 表示重复或已完成被丢弃。 */
   enqueue(task: TaskItem): boolean {
     if (this.idSet.has(task.id)) return false

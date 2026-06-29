@@ -288,6 +288,20 @@ export class RPADevice implements DesktopDevice {
   }
 
   /**
+   * 检查微信窗口健康状态（窗口是否存在、是否最小化、标题匹配）。
+   * 初版实现：判窗口存在且标题非空。
+   */
+  async getWindowHealth(): Promise<boolean> {
+    try {
+      const { getWechatWindowInfo } = await import('./rpa/window-utils')
+      const info = await getWechatWindowInfo(this.appType)
+      return info !== null && info.bounds !== null && info.bounds.width > 0
+    } catch {
+      return false
+    }
+  }
+
+  /**
    * 点击红点区域激活未读消息（视觉路线）
    * 微信场景双击，企业微信场景单击
    */

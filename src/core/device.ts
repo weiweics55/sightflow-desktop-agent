@@ -118,4 +118,11 @@ export interface DesktopDevice {
     target: string,
     message: string
   ): Promise<{ success: boolean; error?: string }>
+
+  /**
+   * 检查窗口健康状态（窗口是否存在、是否响应）。
+   * 初版只判窗口存在与否；返回 true=健康, false=异常。
+   * 可选方法，默认返回 true。
+   */
+  getWindowHealth?(): Promise<boolean>
 }
