@@ -180,7 +180,17 @@ export class Orchestrator {
   private async checkWindowChange(): Promise<void> {
     if (!this.running || this.reinitializing) return
     const info = await getWechatWindowInfo(this.opts.appType)
-    if (!info?.bounds) return
+
+    // 微信窗口已退出：停止编排器，防止后续任务在无窗口状态下执行
+    if (!info?.bounds) {
+      if (this.lastBounds) {
+        this.log('error', '检测到微信窗口已关闭，正在停止自动模式...')
+        this.lastBounds = null
+        // 异步停止，不阻塞当前检测循环
+        void this.stop()
+      }
+      return
+    }
 
     const b: Bounds = info.bounds
     const last = this.lastBounds
@@ -220,19 +230,30 @@ export class Orchestrator {
       if (!unread.hasUnread || !entrance) return
 
       await this.mutex.runExclusive(async () => {
-        this.log('thinking', '检测到未读消息，正在打开会话并上报 CRM...')
+        this.log(
+          'thinking',
+          `检测到未读消息，红点区域坐标: (${entrance[0]}, ${entrance[1]})，正在打开会话...`
+        )
         await this.opts.device.activeUnreadByClick(entrance)
-        await delay(600)
+        await delay(800)
 
         // 前缀闸门（点击前）：VLM 扫描联系人列表，只处理备注以 A- 开头且有红点的联系人
-        const target = await this.opts.device.findHandleableUnreadContact?.()
+        let target = await this.opts.device.findHandleableUnreadContact?.()
+        if (!target) {
+          this.log('thinking', '未检测到 A- 未读联系人，等待布局稳定后重试...')
+          await delay(1500)
+          target = await this.opts.device.findHandleableUnreadContact?.()
+        }
         if (!target) {
           this.log('skip', '无 A- 开头的未读联系人，跳过本次检测')
           return
         }
-        this.log('thinking', `找到 A- 联系人，坐标 ${target.coords}，点击进入会话`)
+        this.log(
+          'thinking',
+          `找到 A- 联系人，坐标 (${target.coords[0]}, ${target.coords[1]})，点击进入会话`
+        )
         await this.opts.device.clickUnreadContact(target.coords)
-        await delay(500)
+        await delay(800)
 
         // 二次验证：确认打开的会话备注前缀确实是 A-（防止 VLM 误判）
         const prefix = await this.opts.device.detectRemarkPrefix?.()

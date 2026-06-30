@@ -1,4 +1,4 @@
-import { app, shell, BrowserWindow, ipcMain, desktopCapturer, screen } from 'electron'
+import { app, shell, BrowserWindow, ipcMain, desktopCapturer, screen, globalShortcut } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
@@ -256,10 +256,10 @@ function createWindow(): void {
     minHeight: 720,
     show: false,
     autoHideMenuBar: true,
-    // 无边框 + 浅色：主控面板按设计图采用自绘卡片 + 自定义最小化/关闭按钮。
+    // 无边框 + 透明：CSS 层负责圆角和投影，实现真正的圆角浮窗效果。
     frame: false,
-    backgroundColor: '#d3d8e2',
-    ...(process.platform === 'linux' ? { icon } : {}),
+    transparent: true,
+    icon,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: false
@@ -301,7 +301,7 @@ function createSettingsWindow(): void {
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 14, y: 14 },
     backgroundColor: '#0a0b10',
-    ...(process.platform === 'linux' ? { icon } : {}),
+    icon,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: false
@@ -347,7 +347,7 @@ function createMemoryWindow(): void {
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 14, y: 14 },
     backgroundColor: '#0a0b10',
-    ...(process.platform === 'linux' ? { icon } : {}),
+    icon,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: false
@@ -535,10 +535,7 @@ app.whenReady().then(async () => {
   try {
     const recovered = getTaskStore().recoverInterrupted()
     if (recovered.length > 0) {
-      console.log(`[Main] 崩溃恢复: 重置 ${recovered.length} 个未完成任务为 pending`)
-    }
-    if (getTaskStore().getTasksByStatus('pending', 'retrying').length > 0) {
-      getTaskScheduler().start()
+      console.log(`[Main] 崩溃恢复: 重置 ${recovered.length} 个未完成任务为 pending，等待手动启动`)
     }
   } catch (err) {
     console.error('[Main] 任务崩溃恢复失败:', err)
@@ -551,6 +548,22 @@ app.whenReady().then(async () => {
     optimizer.watchWindowShortcuts(window)
   })
 
+  // ── F7 热键：启动/停止引擎 ──
+  globalShortcut.register('F7', async () => {
+    if (runtime?.isRunning() || orchestrator?.isRunning) {
+      console.log('[Main] F7: 停止引擎')
+      await stopEngineCore('hotkey_f7')
+    } else {
+      console.log('[Main] F7: 启动引擎')
+      const settings = normalizeSettings(settingsStore.store)
+      if (settings.vision.apiKey) {
+        await startEngineCore(settings)
+      } else {
+        console.warn('[Main] F7: 缺少视觉密钥，未启动')
+      }
+    }
+  })
+
   // IPC test
   ipcMain.on('ping', () => console.log('pong'))
 
@@ -561,7 +574,7 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('settings:getInputMode', async () => {
     const mode = getInputSimulator().mode
-    const labels: Record<string, string> = { hardware: '硬件USB', system: '系统软件', disabled: '已禁用' }
+    const labels: Record<string, string> = { hardware: '硬件USB', system: '系统模拟', disabled: '已禁用' }
     return { mode, label: labels[mode] || mode }
   })
 
@@ -788,6 +801,19 @@ app.whenReady().then(async () => {
     return { running: (runtime?.isRunning() || orchestrator?.isRunning) ?? false }
   })
 
+  ipcMain.handle('engine:checkWechat', async () => {
+    try {
+      const { getWechatWindowInfo } = await import('../core/rpa/window-utils')
+      const info = await getWechatWindowInfo('wechat')
+      if (!info || !info.bounds || info.bounds.width <= 0) {
+        return { ok: false, error: '未检测到微信窗口或微信窗口未前置，请先登录微信并把微信窗口前置' }
+      }
+      return { ok: true }
+    } catch (e: any) {
+      return { ok: false, error: e?.message || '窗口检查失败' }
+    }
+  })
+
   ipcMain.handle('engine:updateConfig', async (_event, config) => {
     const settings = normalizeSettings(config || settingsStore.store)
     if (runtimeDevice) {
@@ -848,9 +874,6 @@ app.whenReady().then(async () => {
     ) => {
       if (!input?.type) return { success: false, error: '缺少任务类型' }
       const settings = normalizeSettings(settingsStore.store)
-      if (!settings.vision.apiKey) {
-        return { success: false, error: '请先在设置中填写视觉接口密钥' }
-      }
       const task = createTask({
         type: input.type,
         payload: input.payload ?? ({} as TaskPayload),
@@ -861,8 +884,8 @@ app.whenReady().then(async () => {
       if (orchestrator?.isRunning) {
         return { success: orchestrator.enqueueTask(task), task }
       }
+      // 未运行时仅入队，不自动启动调度器（通过启动按钮/F7 手动触发）
       const scheduler = getTaskScheduler()
-      if (!scheduler.isRunning) scheduler.start()
       const ok = scheduler.enqueue(task)
       return { success: ok, task }
     }
@@ -878,7 +901,6 @@ app.whenReady().then(async () => {
       return { success: orchestrator.retryTask(taskId) }
     }
     const scheduler = getTaskScheduler()
-    if (!scheduler.isRunning) scheduler.start()
     return { success: scheduler.retry(taskId) }
   })
 
@@ -894,7 +916,7 @@ app.whenReady().then(async () => {
     return { success: true, mode: next }
   })
 
-  // ── 顶部统计卡数据（今日沟通 / 添加好友 / 待回复 / 好友上限） ──
+  // ── 顶部统计卡数据（今日沟通 / 添加好友 / 待处理 / 好友上限） ──
   ipcMain.handle('stats:get', async () => {
     const settings = normalizeSettings(settingsStore.store)
     const tasks = getTaskStore().allTasks()
@@ -909,16 +931,15 @@ app.whenReady().then(async () => {
       (t) => t.type === 'send_message' || t.type === 'reply_message'
     ).length
     const todayAddFriend = completedToday.filter((t) => t.type === 'add_friend').length
-    const pendingReply = tasks.filter(
+    const pendingTasks = tasks.filter(
       (t) =>
-        t.type === 'reply_message' &&
-        (t.status === 'pending' || t.status === 'retrying' || t.status === 'executing')
+        t.status === 'pending' || t.status === 'retrying' || t.status === 'executing'
     ).length
 
     return {
       todayChat,
       todayAddFriend,
-      pendingReply,
+      pendingTasks,
       addFriendLimit: settings.automation.dailyAddLimit,
       running: (runtime?.isRunning() || orchestrator?.isRunning) ?? false,
       mode: settings.operationMode
@@ -1039,6 +1060,7 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   stopSkillServer()
+  globalShortcut.unregisterAll()
   // 优雅停止任务调度器 / 自动编排器（fire-and-forget；队列剩余会落 pending，下次启动恢复）。
   void orchestrator?.stop()
   void taskSchedulerInstance?.stop()
@@ -1227,6 +1249,7 @@ async function startEngineCore(rawConfig?: any): Promise<SkillStartResult> {
 
     return { ok: true }
   } catch (error: any) {
+    console.error('[Main] startEngineCore 异常:', error?.message || error, error?.stack)
     return {
       ok: false,
       reason: 'engine_failed',

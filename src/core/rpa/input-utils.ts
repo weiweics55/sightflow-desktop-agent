@@ -8,6 +8,50 @@ const IS_MAC = process.platform === 'darwin'
 
 import { delay, randomDelayIn, getRobot } from './util'
 import { getInputSimulator } from './input-simulator'
+import { getCloseButtonCoords } from './vision-utils'
+
+// ── 窗口关闭工具：优先用缓存关闭按钮坐标鼠标点击，无坐标时降级按键 ──
+
+/**
+ * 关闭当前窗口/弹窗。
+ * 策略：
+ * 1. 有 VLM 缓存的关闭按钮坐标 → 鼠标移动过去点击关闭
+ * 2. 无坐标 → 通过硬件/系统发送 Escape 键（硬件优先）
+ *
+ * @param appType 应用类型，用于查询缓存的关闭按钮坐标
+ * @param fallbackKey 降级按键，默认 'escape'
+ */
+export async function closeWindow(
+  appType: AppType,
+  fallbackKey: string = 'escape'
+): Promise<void> {
+  const robot = getRobot()
+  if (!robot) return
+
+  const closeCoords = getCloseButtonCoords(appType)
+  if (closeCoords) {
+    console.log('[closeWindow] 使用缓存关闭按钮坐标:', closeCoords)
+    await humanLikeMove(closeCoords[0], closeCoords[1])
+    await randomDelayIn(80, 150)
+    robot.mouseClick('left')
+    await delay(300)
+    return
+  }
+
+  // 无关闭按钮坐标 → 降级到按键关闭
+  console.log('[closeWindow] 无缓存关闭按钮坐标，使用按键:', fallbackKey)
+  const sim = getInputSimulator()
+  if (sim.mode === 'hardware') {
+    // 硬件模式：通过硬件发送按键
+    await sim.pressKey(fallbackKey)
+  } else {
+    // 系统模式：通过 RobotJS 发送按键
+    robot.keyTap(fallbackKey)
+  }
+  await delay(200)
+}
+
+// ── IME 辅助 ──
 
 /** 当前是否为硬件 USB 模式（由硬件 DLL 控制输入节奏，不添加软件层文字输入延迟） */
 const isHW = () => getInputSimulator().mode === 'hardware'
@@ -128,13 +172,10 @@ const getWeChatInputPosition = (bounds: any, scaleFactor: number) => {
 }
 
 /**
- * 业务原子 2 — 核心实现：按给定坐标发送消息（不依赖 VLM 缓存）。
- * `sendReplyAction`（VLM 路线）与 `BoxSelectDevice.sendMessage`（框选路线）共用此函数。
- *
- * 1. humanLikeMove → 输入框焦点坐标 (x, y)
- * 2. 隐式鼠标左键点击聚焦
- * 3. 剪贴板 + Cmd/Ctrl+V 粘贴
- * 4. Enter 发送
+ * 业务原子 2 — 核心实现：按给定坐标发送消息。
+ * 1. 鼠标移动 + 单击聚焦输入框
+ * 2. humanLikeType（硬件逐字 / 系统粘贴）
+ * 3. Enter 发送
  */
 export async function sendReplyByCoordsAction(
   x: number,
@@ -154,30 +195,15 @@ export async function sendReplyByCoordsAction(
     robot.mouseClick('left')
     await randomDelayIn(200, 300)
 
-    clipboard.writeText(text)
-    await randomDelayIn(50, 100)
-
-    if (IS_MAC) {
-      robot.keyTap('v', ['command'])
-    } else {
-      robot.keyTap('v', ['control'])
-    }
-
+    // 全选清空后再输入（确保覆盖旧内容）
+    robot.keyTap('a', ['control'])
+    await delay(80)
+    robot.keyTap('backspace')
+    await delay(120)
+    await humanLikeType(text)
     await randomDelayIn(300, 500)
 
     robot.keyTap('enter')
-
-    if (IS_WINDOWS) {
-      robot.keyTap('enter', ['control'])
-      await randomDelayIn(40, 60)
-      robot.keyTap('backspace')
-    } else {
-      robot.keyTap('enter', ['command'])
-      await randomDelayIn(20, 40)
-      robot.keyToggle('command', 'up')
-      await randomDelayIn(20, 40)
-      robot.keyTap('backspace')
-    }
 
     return true
   } catch (err: any) {
@@ -246,7 +272,7 @@ export async function sendMessageToTargetAction(
     robot.mouseClick('left')
     await randomDelayIn(200, 300)
 
-    // 2. 清空并输入目标用户唯一 ID
+    // 2. 全选清空后输入目标用户唯一 ID
     robot.keyTap('a', IS_MAC ? ['command'] : ['control'])
     await delay(80)
     robot.keyTap('backspace')
@@ -304,8 +330,10 @@ export async function activeUnreadByClickAction(
     policy
   })
 
-  // 移动鼠标到红点中心
-  await humanLikeMove(centerX, centerY)
+  // 移动鼠标到红点中心（给 3px 内随机偏移，避免 VLM 定位偏差导致点空）
+  const jitterX = centerX + (Math.random() - 0.5) * 6
+  const jitterY = centerY + (Math.random() - 0.5) * 6
+  await humanLikeMove(jitterX, jitterY)
 
   // 移动后的随机延迟（150-250ms）
   await randomDelayIn(150, 250)
@@ -313,8 +341,8 @@ export async function activeUnreadByClickAction(
   // 根据 policy 执行单击或双击
   robot.mouseClick('left')
   if (!isSingleClick) {
-    // 双击：第二次点击
-    await randomDelayIn(40, 60)
+    // 双击：第二次点击，间隔 80-120ms
+    await randomDelayIn(80, 120)
     robot.mouseClick('left')
   }
 }
@@ -334,8 +362,10 @@ export async function clickUnreadContactAction(coordinates: [number, number]): P
     firstContactY
   })
 
-  // 移动鼠标到联系人位置
-  await humanLikeMove(firstContactX, firstContactY)
+  // 移动鼠标到联系人位置（给 5px 内随机偏移）
+  const jitterX = firstContactX + (Math.random() - 0.5) * 10
+  const jitterY = firstContactY + (Math.random() - 0.5) * 10
+  await humanLikeMove(jitterX, jitterY)
   await randomDelayIn(150, 250)
 
   // 点击左键
@@ -344,34 +374,172 @@ export async function clickUnreadContactAction(coordinates: [number, number]): P
   await randomDelayIn(150, 250)
 }
 
-// ── 仿人化打字：优先硬件 USB 输出，降级用剪切板粘贴 ──
+// ── 仿人化打字：混合策略 ──
+//   中文 → 剪贴板逐字粘贴（模拟真人挨个输入）
+//   英文/数字 → 硬件 USB 直输（无额外延迟，速度由硬件 SetKeyInterval 控制）
+//   系统模式 → 整段剪贴板粘贴（降级方案）
 
-export async function humanLikeType(text: string): Promise<void> {
+/** 判断字符是否为 ASCII（可直接通过硬件键盘模拟输出） */
+function isAsciiChar(cp: string): boolean {
+  return cp.codePointAt(0)! <= 0x7f
+}
+
+/** 将文本按 ASCII/非ASCII 分组为连续段 */
+interface TextSegment {
+  text: string
+  /** true=ASCII（硬件直输），false=非ASCII（中文，剪贴板逐字） */
+  ascii: boolean
+}
+
+function splitMixedText(text: string): TextSegment[] {
+  const chars = Array.from(text) // 按码点拆分
+  const segments: TextSegment[] = []
+  let i = 0
+  while (i < chars.length) {
+    const ascii = isAsciiChar(chars[i])
+    let j = i + 1
+    while (j < chars.length && isAsciiChar(chars[j]) === ascii) j++
+    segments.push({ text: chars.slice(i, j).join(''), ascii })
+    i = j
+  }
+  return segments
+}
+
+export interface HumanLikeTypeOptions {
+  /**
+   * 输入模式：
+   * - 'instant': 混合策略（默认）— 中文剪贴板逐字 + 英文硬件直输
+   * - 'sequential': 纯逐字输入（已废弃，保留兼容）
+   * 默认：'instant'
+   */
+  mode?: 'instant' | 'sequential'
+  /**
+   * 中文逐字粘贴间隔（毫秒），仅对中文段有效。
+   * 默认 40ms，实际在 [speedMs, speedMs×1.6] 随机浮动。
+   */
+  speedMs?: number
+}
+
+export async function humanLikeType(
+  text: string,
+  options: HumanLikeTypeOptions = {}
+): Promise<void> {
+  const { mode = 'instant', speedMs } = options
   const sim = getInputSimulator()
 
-  // 写入剪切板（支持中文等任意字符）
+  if (mode === 'sequential') {
+    return humanLikeTypeSequential(text, sim, speedMs)
+  }
+
+  // ── instant 模式（混合策略）──
+  if (sim.mode === 'hardware') {
+    return humanLikeTypeMixed(text, speedMs)
+  }
+
+  // 系统模式：整段剪贴板粘贴（降级方案）
   clipboard.writeText(text)
   if (!isHW()) await delay(50 + Math.random() * 60)
   console.log('[humanLikeType] 粘贴输入:', text.slice(0, 30) + (text.length > 30 ? '...' : ''))
-
-  if (sim.mode === 'hardware') {
-    // 硬件模式：通过无涯键鼠盒子发送 Ctrl+V（硬件 HID 层面的组合键）
-    await sim.keyCombination({ ctrl: true }, 'v')
+  const robot = getRobot()
+  if (!robot) {
+    console.warn('[humanLikeType] RobotJS 未初始化，跳过输入')
+    return
+  }
+  if (IS_MAC) {
+    robot.keyTap('v', ['command'])
   } else {
-    // 降级方案：RobotJS Ctrl+V
-    const robot = getRobot()
-    if (!robot) {
-      console.warn('[humanLikeType] RobotJS 未初始化，跳过输入')
-      return
-    }
-    if (IS_MAC) {
-      robot.keyTap('v', ['command'])
-    } else {
-      robot.keyTap('v', ['control'])
-    }
+    robot.keyTap('v', ['control'])
   }
   if (!isHW()) await delay(80 + Math.random() * 100)
   console.log('[humanLikeType] 粘贴完成')
+}
+
+// ── 混合策略核心实现 ──
+
+async function humanLikeTypeMixed(text: string, speedMs?: number): Promise<void> {
+  const sim = getInputSimulator()
+  const segments = splitMixedText(text)
+  const robot = getRobot()
+  const modKey = IS_MAC ? 'command' : 'control'
+  const cnDelay = speedMs ?? 40 // 中文逐字粘贴间隔
+
+  console.log(
+    '[humanLikeType mixed]',
+    text.slice(0, 30) + (text.length > 30 ? '...' : ''),
+    `| ${segments.length} 段:`,
+    segments.map((s) => `${s.ascii ? 'EN' : 'CN'}×${s.text.length}`).join(', ')
+  )
+
+  for (const seg of segments) {
+    if (seg.ascii) {
+      // 英文/数字/符号 → 硬件 USB 整段直输，速度由硬件 SetKeyInterval 控制
+      await sim.typeText(seg.text)
+      // 仅等待硬件完成传输的最小时间（键盘异步模式已启用）
+      await delay(Math.max(seg.text.length * 2, 20))
+    } else {
+      // 中文 → 剪贴板逐字粘贴，模拟真人挨个输入
+      const chars = Array.from(seg.text)
+      for (let i = 0; i < chars.length; i++) {
+        clipboard.writeText(chars[i])
+        await delay(10 + Math.random() * 15)
+        if (robot) {
+          robot.keyTap('v', [modKey])
+        }
+        // 随机浮动间隔，模拟真人打字节奏
+        const d = cnDelay + Math.random() * cnDelay * 0.6
+        await delay(Math.round(d))
+      }
+    }
+  }
+
+  console.log('[humanLikeType mixed] 完成')
+}
+
+// ── 纯依次输入（sequential，保留向后兼容）──
+
+async function humanLikeTypeSequential(
+  text: string,
+  sim: ReturnType<typeof getInputSimulator>,
+  speedMs?: number
+): Promise<void> {
+  const chars = Array.from(text)
+  console.log(
+    '[humanLikeType sequential] 逐字输入:',
+    text.slice(0, 30) + (text.length > 30 ? '...' : ''),
+    `共 ${chars.length} 个码点`
+  )
+
+  if (sim.mode === 'hardware') {
+    const baseDelay = speedMs ?? 30
+    for (let i = 0; i < chars.length; i++) {
+      await sim.typeText(chars[i])
+      const d = baseDelay + Math.random() * baseDelay * 0.6
+      await delay(Math.round(d))
+    }
+    console.log('[humanLikeType sequential] 硬件逐字输入完成')
+    return
+  }
+
+  // 系统模式：分块粘贴
+  const robot = getRobot()
+  if (!robot) {
+    console.warn('[humanLikeType sequential] RobotJS 未初始化，跳过输入')
+    return
+  }
+
+  const chunkSize = 2
+  const baseDelay = speedMs ?? 60
+  const modKey = IS_MAC ? 'command' : 'control'
+
+  for (let i = 0; i < chars.length; i += chunkSize) {
+    const chunk = chars.slice(i, i + chunkSize).join('')
+    clipboard.writeText(chunk)
+    await delay(20 + Math.random() * 30)
+    robot.keyTap('v', [modKey])
+    const d = baseDelay + Math.random() * baseDelay * 0.6
+    await delay(Math.round(d))
+  }
+  console.log('[humanLikeType sequential] 系统分块粘贴完成')
 }
 
 // ═══════════════════════════════════════════════════
@@ -384,7 +552,7 @@ export interface AddFriendSteps {
   clickSearchBox(searchCoords: [number, number]): Promise<void>
   typeSearchQuery(query: string): Promise<void>
   confirmSearch(searchBtnCoords?: [number, number]): Promise<void>
-  /** 按 Escape 关闭可能残留的弹窗 */
+  /** 用鼠标点击窗口区域关闭可能残留的弹窗 */
   closeDialogs(): Promise<void>
 }
 
@@ -432,17 +600,17 @@ export function createAddFriendSteps(): AddFriendSteps {
       await delay(3000)
     },
     async closeDialogs(): Promise<void> {
-      const sim = getInputSimulator()
-      console.log('[addFriend] 清理：按 Escape 关闭弹窗...')
-      // 多按几次 Escape，确保关闭所有层级的弹窗
-      for (let i = 0; i < 3; i++) {
-        if (sim.mode === 'hardware') {
-          sim.keyCombination({}, 'ESCAPE')
-        } else {
-          const r = getRobot()
-          if (r) r.keyTap('escape')
-        }
-        await delay(400)
+      if (!robot) return
+      console.log('[addFriend] 清理：关闭可能残留的弹窗...')
+      try {
+        // 优先用缓存关闭按钮坐标鼠标点击关闭，无坐标时降级 Escape 按键
+        const appType: AppType = 'wechat'
+        await closeWindow(appType, 'escape')
+        await delay(300)
+        await closeWindow(appType, 'escape')
+        console.log('[addFriend] 弹窗清理完成')
+      } catch (err: any) {
+        console.warn('[addFriend] 弹窗清理异常:', err.message)
       }
     }
   }
@@ -465,12 +633,8 @@ export async function sendFriendRequestAction(
     await randomDelayIn(100, 200)
     robot.mouseClick('left')
   } else {
-    console.log('[addFriend] Step 6: Tab 导航到添加按钮')
-    for (let i = 0; i < 3; i++) {
-      robot.keyTap('tab')
-      await delay(150)
-    }
-    robot.keyTap('enter')
+    console.log('[addFriend] Step 6: 无添加按钮坐标，跳过')
+    return { result: 'error' }
   }
   await delay(1800)
 
@@ -499,31 +663,11 @@ export async function sendFriendRequestAction(
     }
   }
 
-  // 填写备注（先）
-  if (remark) {
-    if (remarkCoords) {
-      console.log('[addFriend] Step 7: 点击备注输入框', remarkCoords)
-      await humanLikeMove(remarkCoords[0], remarkCoords[1])
-      await randomDelayIn(100, 180)
-      robot.mouseClick('left')
-      if (!isHW()) await delay(300)
-    } else {
-      robot.keyTap('tab')
-      if (!isHW()) await delay(150)
-    }
-    console.log('[addFriend] 填写备注:', remark)
-    robot.keyTap('a', ['control'])
-    if (!isHW()) await delay(80)
-    robot.keyTap('backspace')
-    if (!isHW()) await delay(100)
-    await humanLikeType(remark)
-    if (!isHW()) await delay(400)
-  }
-
-  // 填写验证消息（后）
+  // 填写验证消息（先，验证消息在对话框上方）
   if (verifyMessage) {
+    console.log('[addFriend] 准备填写验证消息:', verifyMessage)
     if (verifyCoords) {
-      console.log('[addFriend] Step 8: 点击验证消息输入框', verifyCoords)
+      console.log('[addFriend] Step 7: 点击验证消息输入框', verifyCoords)
       await humanLikeMove(verifyCoords[0], verifyCoords[1])
       await randomDelayIn(100, 180)
       robot.mouseClick('left')
@@ -535,6 +679,27 @@ export async function sendFriendRequestAction(
     robot.keyTap('backspace')
     if (!isHW()) await delay(120)
     await humanLikeType(verifyMessage)
+    if (!isHW()) await delay(400)
+  }
+
+  // 填写备注（后，备注在对话框下方）
+  if (remark) {
+    if (remarkCoords) {
+      console.log('[addFriend] Step 8: 点击备注输入框', remarkCoords)
+      await humanLikeMove(remarkCoords[0], remarkCoords[1])
+      await randomDelayIn(100, 180)
+      robot.mouseClick('left')
+      await delay(300)
+    } else {
+      robot.keyTap('tab')
+      if (!isHW()) await delay(150)
+    }
+    console.log('[addFriend] 填写备注:', remark)
+    robot.keyTap('a', ['control'])
+    if (!isHW()) await delay(80)
+    robot.keyTap('backspace')
+    if (!isHW()) await delay(100)
+    await humanLikeType(remark)
     if (!isHW()) await delay(400)
   }
 
@@ -704,7 +869,7 @@ export async function switchRemarkToHumanAction(
       winInfo3.display.scaleFactor
     )
 
-    // 点击备注输入框 → 全选 → 输入新备注 R-{leadId}
+    // 点击备注输入框 → 全选清空 → 输入新备注 R-{leadId}
     await humanLikeMove(remarkBoxCoords[0], remarkBoxCoords[1])
     await randomDelayIn(100, 180)
     robot.mouseClick('left')
@@ -733,14 +898,14 @@ export async function switchRemarkToHumanAction(
         await delay(1200)
       }
     } else {
-      // 没有检测到保存按钮，尝试按 Enter 确认
-      robot.keyTap('enter')
-      await delay(800)
+      // 没有检测到保存按钮，跳过
+      console.log('[remarkSwitch] 未检测到保存按钮')
     }
 
     // Step 5: 关闭详情页回到聊天窗口
-    robot.keyTap('escape')
-    await delay(500)
+    // 优先使用 VLM 缓存的关闭按钮坐标鼠标点击，无坐标时降级 Escape 按键
+    await closeWindow('wechat', 'escape')
+    await delay(300)
 
     console.log('[remarkSwitch] 备注切换完成: A-→R-', leadId)
     return true

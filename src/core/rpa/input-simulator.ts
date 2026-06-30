@@ -58,6 +58,9 @@ export interface IInputSimulator {
   /** 按 Enter */
   pressEnter(): Promise<void>
 
+  /** 按下指定键（如 'escape', 'f4'） */
+  pressKey(key: string): Promise<void>
+
   /** 随机延迟 */
   randomDelayAsync(minMs?: number, maxMs?: number): Promise<void>
 
@@ -72,52 +75,71 @@ let nativeHkm: any = null
 function tryLoadNativeHkm(): boolean {
   if (nativeHkm) return true
 
-  // 尝试加载 wyhkm.dll 的 Node.js 原生绑定
-  // 如果项目有提供预编译的 wyhkm-addon，在此加载
+  // 方案 1: 检查是否有预编译的 Node addon
   try {
-    // 方案 1: 检查是否有预编译的 Node addon
     nativeHkm = require('../../resources/wyhkm-addon')
     console.log('[HardwareProvider] 已加载 wyhkm 原生绑定')
     return true
   } catch {
-    // 方案 2: 尝试 koffi (跨平台 FFI，预编译二进制)
-    try {
-      const koffi = require('koffi')
-      const dllPath = findWyhkmDll()
-      if (!dllPath) return false
+    // 方案 1 不可用，继续方案 2
+  }
 
-      const lib = koffi.load(dllPath)
-      nativeHkm = {
-        searchDevice: lib.func('HKMSearchDevice', 'uint32', ['uint32', 'uint32', 'uint32']),
-        open: lib.func('HKMOpen', 'void*', ['uint32', 'uint32']),
-        close: lib.func('HKMClose', 'bool', ['void*']),
-        isOpen: lib.func('HKMIsOpen', 'bool', ['void*', 'uint32']),
-        moveTo: lib.func('HKMMoveTo', 'bool', ['void*', 'int', 'int']),
-        leftClick: lib.func('HKMLeftClick', 'bool', ['void*']),
-        leftDoubleClick: lib.func('HKMLeftDoubleClick', 'bool', ['void*']),
-        rightClick: lib.func('HKMRightClick', 'bool', ['void*']),
-        leftDown: lib.func('HKMLeftDown', 'bool', ['void*']),
-        leftUp: lib.func('HKMLeftUp', 'bool', ['void*']),
-        keyPress: lib.func('HKMKeyPress', 'bool', ['void*', 'str16']),
-        keyDown: lib.func('HKMKeyDown', 'bool', ['void*', 'str16']),
-        keyUp: lib.func('HKMKeyUp', 'bool', ['void*', 'str16']),
-        outputString: lib.func('HKMOutputString', 'bool', ['void*', 'str16']),
-        releaseKeyboard: lib.func('HKMReleaseKeyboard', 'bool', ['void*']),
-        releaseMouse: lib.func('HKMReleaseMouse', 'bool', ['void*']),
-        setAbsMouseScrnRes: lib.func('HKMSetAbsMouseScrnRes', 'bool', ['void*', 'int', 'int']),
-        setMousePosMaxOffset: lib.func('HKMSetMousePosMaxOffset', 'bool', ['void*', 'uint32']),
-        setKeyInterval: lib.func('HKMSetKeyInterval', 'bool', ['void*', 'uint32', 'uint32']),
-        setMouseInterval: lib.func('HKMSetMouseInterval', 'bool', ['void*', 'uint32', 'uint32']),
-        setMouseSpeed: lib.func('HKMSetMouseSpeed', 'bool', ['void*', 'uint32']),
-        delayRnd: lib.func('HKMDelayRnd', 'bool', ['void*', 'uint32', 'uint32']),
-        getVersion: lib.func('HKMGetVersion', 'uint32', []),
-        getError: lib.func('HKMGetError', 'uint32', ['void*'])
-      }
-      console.log('[HardwareProvider] 已通过 koffi 加载 wyhkm.dll')
-      return true
-    } catch {
-      return false
+  // 方案 2: 尝试 koffi (跨平台 FFI)
+  let koffi: any
+  try {
+    koffi = require('koffi')
+  } catch {
+    console.warn(
+      '[HardwareProvider] koffi 未安装，无法加载 wyhkm.dll。请执行: npm install koffi'
+    )
+    return false
+  }
+
+  const dllPath = findWyhkmDll()
+  if (!dllPath) {
+    console.warn('[HardwareProvider] wyhkm.dll 未找到，请确认 resources/wyhkm.dll 存在')
+    return false
+  }
+
+  try {
+    const lib = koffi.load(dllPath)
+    nativeHkm = {
+      // Windows BOOL = signed 32-bit int（koffi 无 bool32，用 int）
+      searchDevice: lib.func('HKMSearchDevice', 'uint32', ['uint32', 'uint32', 'uint32']),
+      open: lib.func('HKMOpen', 'void*', ['uint32', 'uint32']),
+      close: lib.func('HKMClose', 'int', ['void*']),
+      isOpen: lib.func('HKMIsOpen', 'int', ['void*', 'uint32']),
+      moveTo: lib.func('HKMMoveTo', 'int', ['void*', 'int', 'int']),
+      leftClick: lib.func('HKMLeftClick', 'int', ['void*']),
+      leftDoubleClick: lib.func('HKMLeftDoubleClick', 'int', ['void*']),
+      rightClick: lib.func('HKMRightClick', 'int', ['void*']),
+      leftDown: lib.func('HKMLeftDown', 'int', ['void*']),
+      leftUp: lib.func('HKMLeftUp', 'int', ['void*']),
+      keyPress: lib.func('HKMKeyPress', 'int', ['void*', 'str16']),
+      keyDown: lib.func('HKMKeyDown', 'int', ['void*', 'str16']),
+      keyUp: lib.func('HKMKeyUp', 'int', ['void*', 'str16']),
+      outputString: lib.func('HKMOutputString', 'int', ['void*', 'str16']),
+      // HKMSetMode(lpDev, property, mode) — 3 参数
+      setMode: lib.func('HKMSetMode', 'int', ['void*', 'uint32', 'uint32']),
+      releaseKeyboard: lib.func('HKMReleaseKeyboard', 'int', ['void*']),
+      releaseMouse: lib.func('HKMReleaseMouse', 'int', ['void*']),
+      setAbsMouseScrnRes: lib.func('HKMSetAbsMouseScrnRes', 'int', ['void*', 'int', 'int']),
+      setMousePosMaxOffset: lib.func('HKMSetMousePosMaxOffset', 'int', ['void*', 'uint32']),
+      setKeyInterval: lib.func('HKMSetKeyInterval', 'int', ['void*', 'uint32', 'uint32']),
+      setMouseInterval: lib.func('HKMSetMouseInterval', 'int', ['void*', 'uint32', 'uint32']),
+      setMouseSpeed: lib.func('HKMSetMouseSpeed', 'int', ['void*', 'uint32']),
+      delayRnd: lib.func('HKMDelayRnd', 'int', ['void*', 'uint32', 'uint32']),
+      getVersion: lib.func('HKMGetVersion', 'uint32', []),
+      getError: lib.func('HKMGetError', 'uint32', ['void*'])
     }
+    console.log('[HardwareProvider] 已通过 koffi 加载 wyhkm.dll')
+    return true
+  } catch (e: any) {
+    console.warn(
+      '[HardwareProvider] koffi 加载 wyhkm.dll 失败:',
+      e?.message || e
+    )
+    return false
   }
 }
 
@@ -152,7 +174,8 @@ class HardwareProvider implements IInputSimulator {
     if (this._isInitialized) return
 
     if (!tryLoadNativeHkm()) {
-      console.warn('[HardwareProvider] wyhkm.dll 未找到或 FFI 不可用，硬件模式不可用')
+      // 具体原因已在 tryLoadNativeHkm 中输出（koffi 未安装 / wyhkm.dll 未找到 / 加载失败）
+      console.warn('[HardwareProvider] 硬件模式不可用，将降级为系统模拟')
       return
     }
 
@@ -183,7 +206,45 @@ class HardwareProvider implements IInputSimulator {
         return
       }
 
-      // 3. 配置反检测参数
+      // 3. 配置输出字符串模式 — 混合策略专用
+      //    HKMSetMode(lpDev, property, mode)
+      //
+      //    property=4: 输出字符串编码
+      //      mode 0 = ANSI (默认，中文乱码)
+      //      mode 1 = UNICODE 键盘模拟 ✅ 用于 ASCII 字符直输
+      //      mode 3 = UNICODE+手动模拟 (更快但更易受输入法干扰)
+      //      mode 4 = 剪贴板粘贴 (会改写剪贴板，与 JS 逐字中文粘贴冲突！)
+      //
+      //    策略：优先 mode=1(UNICODE) → mode=3(UNICODE手动)
+      //    中文由 JS 层剪贴板逐字粘贴处理，不走硬件 OutputString
+      const STRING_ENCODING_PROP = 4
+      const preferredModes = [1, 3] // UNICODE键盘 > UNICODE手动
+      let setModeOk = false
+      for (const m of preferredModes) {
+        setModeOk = nativeHkm.setMode(this.hkmData, STRING_ENCODING_PROP, m)
+        if (setModeOk) {
+          const modeNames: Record<number, string> = {
+            1: 'UNICODE键盘模拟',
+            3: 'UNICODE手动模拟'
+          }
+          console.log(`[HardwareProvider] SetMode(4,${m})=OK → ${modeNames[m] || m}`)
+          break
+        }
+        console.log(`[HardwareProvider] SetMode(4,${m})=FAIL, 尝试下一个...`)
+      }
+      if (!setModeOk) {
+        console.warn('[HardwareProvider] ⚠️ SetMode 失败，ASCII 字符输出可能异常')
+      }
+
+      // 3b. 键盘异步模式：不等硬件完成就返回，大幅提升速度
+      //     property=5: 键盘鼠标同步方式
+      //       mode 1 = 键盘异步（不等键盘动作完成直接返回）
+      const SYNC_MODE_PROP = 5
+      const KEYBOARD_ASYNC = 1
+      nativeHkm.setMode(this.hkmData, SYNC_MODE_PROP, KEYBOARD_ASYNC)
+      console.log('[HardwareProvider] 键盘异步模式已启用（加速）')
+
+      // 4. 配置反检测参数
       nativeHkm.setAbsMouseScrnRes(this.hkmData, 1920, 1080)
       nativeHkm.setMousePosMaxOffset(this.hkmData, 3)
       nativeHkm.setKeyInterval(this.hkmData, 100, 150)
@@ -218,6 +279,50 @@ class HardwareProvider implements IInputSimulator {
     if (this._isInitialized && nativeHkm) nativeHkm.outputString(this.hkmData, text)
   }
 
+  /**
+   * 测试 Property=4 的所有 SetMode 组合（0-4），
+   * 每次输出带模式编号的测试字符串，方便在微信窗口中观察效果。
+   * 返回每个模式的 API 调用结果。
+   */
+  async testOutputModes(testText: string): Promise<
+    { mode: number; name: string; setModeOk: boolean; outputOk: boolean; error?: string }[]
+  > {
+    if (!this._isInitialized || !nativeHkm || !this.hkmData) {
+      return [{ mode: -1, name: '硬件未初始化', setModeOk: false, outputOk: false, error: 'HardwareProvider 未初始化' }]
+    }
+
+    const PROP = 4
+    const modeNames: Record<number, string> = {
+      0: 'ANSI (默认)',
+      1: 'UNICODE 键盘模拟',
+      2: 'ANSI 手动模拟',
+      3: 'UNICODE 手动模拟',
+      4: '剪贴板粘贴'
+    }
+
+    const results: { mode: number; name: string; setModeOk: boolean; outputOk: boolean; error?: string }[] = []
+
+    for (let mode = 0; mode <= 4; mode++) {
+      const name = modeNames[mode] || `未知模式${mode}`
+      try {
+        const setOk = nativeHkm.setMode(this.hkmData, PROP, mode)
+        const label = `[Mode ${mode}] ${name}`
+        const outText = `${label}: ${testText}`
+        const outOk = nativeHkm.outputString(this.hkmData, outText)
+        results.push({ mode, name, setModeOk: !!setOk, outputOk: !!outOk })
+        console.log(`[HardwareProvider test] ${label} | SetMode=${setOk} OutputString=${outOk}`)
+        // 模式间等待 1.5 秒，方便观察
+        await delay(1500)
+      } catch (err: any) {
+        results.push({ mode, name, setModeOk: false, outputOk: false, error: err?.message || String(err) })
+      }
+    }
+
+    // 恢复首选模式 mode=4
+    nativeHkm.setMode(this.hkmData, PROP, 4)
+    return results
+  }
+
   async keyCombination(modifier: KeyModifier, key: string): Promise<void> {
     if (!this._isInitialized || !nativeHkm) return
     if (modifier.ctrl) nativeHkm.keyDown(this.hkmData, 'LCTRL')
@@ -233,6 +338,10 @@ class HardwareProvider implements IInputSimulator {
 
   async pressEnter(): Promise<void> {
     if (this._isInitialized && nativeHkm) nativeHkm.keyPress(this.hkmData, 'ENTER')
+  }
+
+  async pressKey(key: string): Promise<void> {
+    if (this._isInitialized && nativeHkm) nativeHkm.keyPress(this.hkmData, key.toUpperCase())
   }
 
   async randomDelayAsync(minMs = 200, maxMs = 800): Promise<void> {
@@ -290,10 +399,26 @@ class SystemProvider implements IInputSimulator {
 
   async typeText(text: string): Promise<void> {
     if (!this.robot) return
-    for (const char of text) {
-      this.robot.keyTap(char)
-      await delay(30 + Math.random() * 50)
+    // RobotJS keyTap 仅支持 ASCII 键名，不支持中文等 Unicode 字符。
+    // 对纯 ASCII 文本可用 keyTap 逐字输入；含非 ASCII 字符时降级为剪贴板粘贴。
+    const isAsciiOnly = /^[\x00-\x7F]*$/.test(text)
+    if (isAsciiOnly) {
+      for (const char of text) {
+        this.robot.keyTap(char)
+        await delay(30 + Math.random() * 50)
+      }
+      return
     }
+    // 非 ASCII（中文等）：使用剪贴板粘贴
+    const { clipboard } = require('electron')
+    clipboard.writeText(text)
+    await delay(40 + Math.random() * 50)
+    if (process.platform === 'darwin') {
+      this.robot.keyTap('v', ['command'])
+    } else {
+      this.robot.keyTap('v', ['control'])
+    }
+    await delay(60 + Math.random() * 80)
   }
 
   async keyCombination(modifier: KeyModifier, key: string): Promise<void> {
@@ -317,6 +442,10 @@ class SystemProvider implements IInputSimulator {
 
   async pressEnter(): Promise<void> {
     this.robot?.keyTap('enter')
+  }
+
+  async pressKey(key: string): Promise<void> {
+    this.robot?.keyTap(key.toLowerCase())
   }
 
   async randomDelayAsync(minMs = 200, maxMs = 800): Promise<void> {
@@ -419,12 +548,29 @@ export class InputSimulator implements IInputSimulator {
     await this.provider.typeText(text)
   }
 
+  /**
+   * 测试 Property=4 的 SetMode 模式 0~4，在每个模式下输出带编号的测试字符串。
+   * 仅硬件模式可用；系统模式返回错误提示。
+   */
+  async testOutputModes(testText: string): Promise<
+    { mode: number; name: string; setModeOk: boolean; outputOk: boolean; error?: string }[]
+  > {
+    if (this._mode !== 'hardware') {
+      return [{ mode: -1, name: '系统模式', setModeOk: false, outputOk: false, error: '当前为系统模式(RobotJS)，SetMode 测试仅支持硬件模式' }]
+    }
+    return this.hardwareProvider.testOutputModes(testText)
+  }
+
   async keyCombination(modifier: KeyModifier, key: string): Promise<void> {
     await this.provider.keyCombination(modifier, key)
   }
 
   async pressEnter(): Promise<void> {
     await this.provider.pressEnter()
+  }
+
+  async pressKey(key: string): Promise<void> {
+    await this.provider.pressKey(key)
   }
 
   async randomDelayAsync(minMs = 200, maxMs = 800): Promise<void> {

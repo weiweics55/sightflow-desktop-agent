@@ -352,7 +352,7 @@ function LoginView({ onLogin }: { onLogin: (account: string) => void }): React.J
 interface StatsView {
   todayChat: number
   todayAddFriend: number
-  pendingReply: number
+  pendingTasks: number
   addFriendLimit: number
   running: boolean
   mode: OperationMode
@@ -365,13 +365,13 @@ function MainView({ account }: { account: string }): React.JSX.Element {
   const [stats, setStats] = useState<StatsView>({
     todayChat: 0,
     todayAddFriend: 0,
-    pendingReply: 0,
+    pendingTasks: 0,
     addFriendLimit: 20,
     running: false,
     mode: 'auto'
   })
   const [showSettings, setShowSettings] = useState(false)
-  const [safetyConfirm, setSafetyConfirm] = useState(true)
+  const [_safetyConfirm, setSafetyConfirm] = useState(true)
   const logRef = useRef<HTMLDivElement>(null)
 
   const addLog = useCallback((type: LogEntry['type'], content: string) => {
@@ -445,16 +445,47 @@ function MainView({ account }: { account: string }): React.JSX.Element {
       showToast('已停止', 'success')
       return
     }
+    // 延迟 3 秒，给用户确认时间
+    showToast('即将启动...', 'success')
+    addLog('thinking', '准备启动，3 秒后开始执行...')
+    setStatus('running') // 按钮显示启动中
+    await new Promise((r) => setTimeout(r, 3000))
+
+    // 检查微信窗口状态
+    addLog('thinking', '正在检查微信窗口状态...')
+    const wechatCheck = (await window.electron?.invoke('engine:checkWechat')) as
+      | { ok: boolean; error?: string }
+      | undefined
+    if (!wechatCheck?.ok) {
+      setStatus('idle')
+      const msg = wechatCheck?.error || '微信窗口未检测到'
+      addLog('error', `启动失败：${msg}`)
+      showToast(msg, 'error')
+      return
+    }
+    addLog('thinking', `微信窗口状态正常，正在启动引擎...`)
+
     const settings = (await window.electron?.invoke('settings:getAll')) as AppSettings | undefined
+    console.log('[App] settings:getAll 返回:', JSON.stringify({ hasVision: !!settings?.vision, hasApiKey: !!settings?.vision?.apiKey, apiKeyLen: settings?.vision?.apiKey?.length }))
+    addLog('thinking', `配置检查: vision=${!!settings?.vision}, apiKey=${!!settings?.vision?.apiKey}, len=${settings?.vision?.apiKey?.length || 0}`)
     if (!settings?.vision?.apiKey) {
-      showToast('请先配置视觉接口密钥', 'error')
-      await window.electron?.invoke('settings:open')
+      setStatus('idle')
+      addLog('error', '启动失败：请先在设置中配置视觉接口密钥')
+      showToast('请先在设置页配置AI视觉密钥', 'error')
       return
     }
-    if (mode === 'auto' && safetyConfirm && !window.confirm('确认启动自动模式？将自动操作微信。')) {
+    addLog('thinking', `视觉密钥已配置 (${settings.vision.apiKey.slice(0, 6)}...)，正在启动...`)
+    let result: { success?: boolean; error?: string } | undefined
+    try {
+      result = (await window.electron?.invoke('engine:start', settings)) as
+        | { success: boolean; error?: string }
+        | undefined
+    } catch (e: any) {
+      setStatus('idle')
+      addLog('error', `引擎启动异常：${e?.message || e}`)
+      showToast(`启动异常：${e?.message || '未知错误'}`, 'error')
       return
     }
-    const result = await window.electron?.invoke('engine:start', settings)
     if (result?.success) {
       setStatus('running')
       showToast('已启动', 'success')
@@ -462,7 +493,7 @@ function MainView({ account }: { account: string }): React.JSX.Element {
       setStatus('error')
       showToast(result?.error || '启动失败', 'error')
     }
-  }, [status, mode, safetyConfirm])
+  }, [status, mode, addLog])
 
   const statusText = status === 'running' ? '运行中' : status === 'error' ? '已停止' : '等待中'
   const statusColor = status === 'running' ? 'var(--lh-green)' : status === 'error' ? 'var(--lh-red)' : 'var(--lh-orange)'
@@ -495,7 +526,7 @@ function MainView({ account }: { account: string }): React.JSX.Element {
       <div className="lh-stats">
         <StatCard value={stats.todayChat} label="今日沟通" color="var(--lh-blue)" />
         <StatCard value={stats.todayAddFriend} label="添加好友" color="var(--lh-orange)" />
-        <StatCard value={stats.pendingReply} label="待回复" color="var(--lh-red)" />
+        <StatCard value={stats.pendingTasks} label="待处理" color="var(--lh-red)" />
         <StatCard
           value={`${stats.todayAddFriend}/${stats.addFriendLimit}`}
           label="好友上限"
@@ -552,7 +583,7 @@ function MainView({ account }: { account: string }): React.JSX.Element {
           onClick={handleStartStop}
         >
           {status === 'running' ? <StopGlyph /> : <PlayGlyph />}
-          {status === 'running' ? '停 止' : '启 动'}
+          {status === 'running' ? '停止 (F7)' : '启动 (F7)'}
         </button>
         <button className="lh-btn lh-btn-ghost lh-btn-settings" onClick={() => setShowSettings(true)}>
           <GearGlyph />
@@ -666,7 +697,7 @@ function SettingsSheet({
     } finally {
       setEnqueuing(false)
     }
-  }, [taskType, target, taskMessage, reloadTasks])
+  }, [taskType, target, taskMessage, remark, verifyMessage, reloadTasks])
 
   const handleRetry = useCallback(
     async (id: string) => {

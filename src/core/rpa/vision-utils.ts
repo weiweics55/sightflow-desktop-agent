@@ -48,6 +48,9 @@ export interface LayoutCache {
   addToContactsBtn: LayoutAreaItem | null // "添加到通讯录"按钮
   addFriendDialogCache: FriendRequestDialogElements | null // 申请添加朋友对话框元素
 
+  // ── 窗口关闭按钮（每次 VLM 检测都会附带返回） ──
+  windowCloseBtn: LayoutAreaItem | null // 窗口右上角 X 关闭按钮
+
   timestamp: number
   appType: AppType
 }
@@ -66,6 +69,56 @@ export function setLayoutCache(appType: AppType, cache: LayoutCache): void {
 
 export function clearLayoutCache(appType: AppType): void {
   layoutCacheMemory.delete(appType)
+}
+
+/** 获取缓存的窗口关闭按钮屏幕坐标 */
+export function getCloseButtonCoords(appType: AppType): [number, number] | null {
+  const cache = getLayoutCache(appType)
+  return cache?.windowCloseBtn?.coordinates || null
+}
+
+// ── 关闭按钮检测辅助 ──
+
+/** 附加到每个 VLM prompt 末尾的关闭按钮检测指令 */
+const CLOSE_BTN_PROMPT_SUFFIX = [
+  '',
+  '另外，用 <point>x,y</point> 返回窗口关闭按钮（右上角 X）的中心坐标（0-1000 归一化）。',
+  '如果找不到关闭按钮，返回 <point>0,0</point>。'
+].join('\\n')
+
+/**
+ * 向 VLM prompt 追加关闭按钮检测指令
+ */
+function appendCloseBtnPrompt(prompt: string): string {
+  return prompt + CLOSE_BTN_PROMPT_SUFFIX
+}
+
+/**
+ * 从 VLM 返回文本中提取最后一个 <point> 作为关闭按钮坐标，
+ * 自动更新 LayoutCache。返回屏幕绝对坐标或 null。
+ */
+function extractCloseBtnFromVlm(
+  vlmText: string,
+  bounds: { x: number; y: number; width: number; height: number },
+  scaleFactor: number,
+  appType: AppType
+): [number, number] | null {
+  const points = parsePoints(vlmText)
+  if (points.length === 0) return null
+  const lastPoint = points[points.length - 1]
+  if (!lastPoint || (lastPoint[0] === 0 && lastPoint[1] === 0)) return null
+  const coords = pointToScreenCoords(lastPoint, bounds, scaleFactor)
+  const cache = getLayoutCache(appType) || ({} as LayoutCache)
+  cache.windowCloseBtn = {
+    bbox: [lastPoint[0], lastPoint[1], lastPoint[0], lastPoint[1]],
+    coordinates: coords,
+    source: 'vlm'
+  }
+  cache.timestamp = Date.now()
+  cache.appType = appType
+  setLayoutCache(appType, cache as LayoutCache)
+  console.log('[VisionUtils] 关闭按钮坐标:', coords)
+  return coords
 }
 
 // ── BBox / Point 解析 ──
@@ -291,16 +344,17 @@ export async function detectUnreadArea(
 
     // 4. 调 VLM
     console.log('[VisionUtils] 调用 VLM 检测未读区域...')
-    const vlmResult = await aiClient.detectVision(config.prompt, screenshotResult.screenshotBase64)
+    const fullPrompt = appendCloseBtnPrompt(config.prompt)
+    const vlmResult = await aiClient.detectVision(fullPrompt, screenshotResult.screenshotBase64)
     console.log('[VisionUtils] VLM 返回:', vlmResult.slice(0, 300))
 
     // 5. 解析 bbox
     const bboxes = parseBBoxes(vlmResult)
+    const { bounds, scaleFactor } = windowInfo
+    extractCloseBtnFromVlm(vlmResult, bounds, scaleFactor, appType)
     if (bboxes.length === 0) {
       return { success: false, error: '未检测到任何区域' }
     }
-
-    const { bounds, scaleFactor } = windowInfo
 
     // 6. chatEntranceArea — 第一个 bbox
     const chatEntranceCoords = bboxToScreenCoords(bboxes[0], bounds, scaleFactor)
@@ -515,16 +569,17 @@ export async function detectWechatLayout(
 
     // 4. 调 VLM
     console.log('[VisionUtils] 调用 VLM 检测布局...')
-    const vlmResult = await aiClient.detectVision(config.prompt, screenshotResult.screenshotBase64)
+    const fullPrompt = appendCloseBtnPrompt(config.prompt)
+    const vlmResult = await aiClient.detectVision(fullPrompt, screenshotResult.screenshotBase64)
     console.log('[VisionUtils] VLM 布局检测返回:', vlmResult.slice(0, 300))
 
     // 5. 解析 bbox
     const bboxes = parseBBoxes(vlmResult)
+    const { bounds, scaleFactor } = windowInfo
+    extractCloseBtnFromVlm(vlmResult, bounds, scaleFactor, appType)
     if (bboxes.length === 0) {
       return { success: false, error: '布局检测未返回任何区域' }
     }
-
-    const { bounds, scaleFactor } = windowInfo
 
     // 6. 转换坐标
     const searchInputBox: LayoutAreaItem | undefined = bboxes[0]
@@ -622,11 +677,13 @@ export async function detectAddFriendPlusButton(
     ].join('\\n')
 
     console.log('[VisionUtils] VLM 检测 + 按钮...')
-    const vlmResult = await aiClient.detectVision(prompt, screenshotResult.screenshotBase64)
+    const fullPrompt = appendCloseBtnPrompt(prompt)
+    const vlmResult = await aiClient.detectVision(fullPrompt, screenshotResult.screenshotBase64)
     console.log('[VisionUtils] + 按钮 VLM 返回:', vlmResult.slice(0, 200))
     const point = parsePoint(vlmResult)
-    if (!point) return { success: false, error: '未检测到 + 按钮' }
     const { bounds, scaleFactor } = windowInfo
+    extractCloseBtnFromVlm(vlmResult, bounds, scaleFactor, appType)
+    if (!point) return { success: false, error: '未检测到 + 按钮' }
     const coordinates = pointToScreenCoords(point, bounds, scaleFactor)
     console.log('[VisionUtils] + 按钮坐标:', coordinates)
     const cache = getLayoutCache(appType) || ({} as LayoutCache)
@@ -684,13 +741,15 @@ export async function detectAddFriendMenuItem(
     ].join('\\n')
 
     console.log('[VisionUtils] VLM 检测菜单项...')
-    const vlmResult = await aiClient.detectVision(prompt, screenshotResult.screenshotBase64)
+    const fullPrompt = appendCloseBtnPrompt(prompt)
+    const vlmResult = await aiClient.detectVision(fullPrompt, screenshotResult.screenshotBase64)
     console.log('[VisionUtils] 菜单 VLM 返回:', vlmResult.slice(0, 200))
     const point = parsePoint(vlmResult)
+    const { bounds, scaleFactor } = windowInfo
+    extractCloseBtnFromVlm(vlmResult, bounds, scaleFactor, appType)
     if (!point || (point[0] === 0 && point[1] === 0)) {
       return { success: false, error: '未检测到添加朋友菜单项' }
     }
-    const { bounds, scaleFactor } = windowInfo
     const coordinates = pointToScreenCoords(point, bounds, scaleFactor)
     console.log('[VisionUtils] 添加朋友菜单坐标:', coordinates)
     const cache = getLayoutCache(appType) || ({} as LayoutCache)
@@ -745,12 +804,14 @@ export async function detectAddFriendSearchBox(
     ].join('\\n')
 
     console.log('[VisionUtils] VLM 检测添加朋友界面...')
-    const vlmResult = await aiClient.detectVision(prompt, screenshotResult.screenshotBase64)
+    const fullPrompt = appendCloseBtnPrompt(prompt)
+    const vlmResult = await aiClient.detectVision(fullPrompt, screenshotResult.screenshotBase64)
     console.log('[VisionUtils] 界面 VLM 返回:', vlmResult.slice(0, 300))
     const bboxes = parseBBoxes(vlmResult)
-    if (bboxes.length === 0) return { success: false, error: '未检测到搜索输入框' }
     const { bounds } = windowInfo
     const scaleFactor = windowInfo.display.scaleFactor
+    extractCloseBtnFromVlm(vlmResult, bounds, scaleFactor, appType)
+    if (bboxes.length === 0) return { success: false, error: '未检测到搜索输入框' }
     const coordinates = bboxToScreenCoords(bboxes[0], bounds, scaleFactor)
     const point = parsePoint(vlmResult)
     let searchButtonCoords: [number, number] | undefined
@@ -902,14 +963,16 @@ export async function detectAddToContactsButton(
     ].join('\\n')
 
     console.log('[VisionUtils] VLM 检测添加到通讯录按钮...')
-    const vlmResult = await aiClient.detectVision(prompt, screenshotResult.screenshotBase64)
+    const fullPrompt = appendCloseBtnPrompt(prompt)
+    const vlmResult = await aiClient.detectVision(fullPrompt, screenshotResult.screenshotBase64)
     console.log('[VisionUtils] 按钮 VLM 返回:', vlmResult.slice(0, 200))
     const point = parsePoint(vlmResult)
+    const { bounds } = windowInfo
+    const scaleFactor = windowInfo.display.scaleFactor
+    extractCloseBtnFromVlm(vlmResult, bounds, scaleFactor, appType)
     if (!point || (point[0] === 0 && point[1] === 0)) {
       return { success: false, error: '未找到添加到通讯录按钮' }
     }
-    const { bounds } = windowInfo
-    const scaleFactor = windowInfo.display.scaleFactor
     const coordinates = pointToScreenCoords(point, bounds, scaleFactor)
     console.log('[VisionUtils] 添加到通讯录按钮坐标:', coordinates)
     const cache = getLayoutCache(appType) || ({} as LayoutCache)
@@ -963,7 +1026,9 @@ export async function detectFriendRequestDialog(
       '2. 用 <bbox>x1,y1,x2,y2</bbox> 框选备注输入框，找不到则输出 <bbox>0,0,0,0</bbox>',
       '3. 用 <point>x,y</point> 返回「取消」按钮中心坐标',
       '4. 用 <point>x,y</point> 返回「确定」按钮中心坐标',
-      '按 bbox, bbox, point, point 顺序输出。'
+      '按 bbox, bbox, point, point 顺序输出。',
+      '',
+      '另外，用 <point>x,y</point> 返回窗口右上角 X 关闭按钮的中心坐标（0-1000 归一化）。'
     ].join('\\n')
 
     console.log('[VisionUtils] VLM 检测申请添加朋友对话框...')
@@ -973,6 +1038,9 @@ export async function detectFriendRequestDialog(
     if (bboxes.length === 0) return { success: false, error: '未检测到对话框元素' }
     const { bounds } = windowInfo
     const scaleFactor = windowInfo.display.scaleFactor
+
+    // 额外提取关闭按钮（最后一个 point）
+    extractCloseBtnFromVlm(vlmResult, bounds, scaleFactor, appType)
 
     const verifyCoords = bboxToScreenCoords(bboxes[0], bounds, scaleFactor)
     const verifyInputBox = { bbox: bboxes[0], coordinates: verifyCoords }
@@ -986,14 +1054,17 @@ export async function detectFriendRequestDialog(
       }
     }
 
-    // 解析底部按钮：取所有 point，倒数第二个=取消，最后一个=确定
+    // 解析底部按钮：取所有 point
+    // 顺序: 取消(point[N-3]) → 确定(point[N-2]) → 关闭(point[N-1])
     const points = parsePoints(vlmResult)
     let sendButton: FriendRequestDialogElements['sendButton'] = null
-    if (points.length >= 1) {
-      const last = points[points.length - 1]
-      if (!(last[0] === 0 && last[1] === 0)) {
-        const sendCoords = pointToScreenCoords(last, bounds, scaleFactor)
-        sendButton = { bbox: [last[0], last[1], last[0], last[1]], coordinates: sendCoords }
+    // 确定按钮 = 倒数第2个 point（最后一个是关闭按钮）
+    const confirmIdx = points.length >= 2 ? points.length - 2 : points.length - 1
+    if (points.length >= 1 && confirmIdx >= 0) {
+      const confirmPt = points[confirmIdx]
+      if (!(confirmPt[0] === 0 && confirmPt[1] === 0)) {
+        const sendCoords = pointToScreenCoords(confirmPt, bounds, scaleFactor)
+        sendButton = { bbox: [confirmPt[0], confirmPt[1], confirmPt[0], confirmPt[1]], coordinates: sendCoords }
       }
     }
     if (!sendButton) {
@@ -1228,5 +1299,54 @@ export async function detectRemarkPrefix(
     return null
   } catch {
     return null
+  }
+}
+
+// ── 扫描左侧聊天列表查找目标用户 ──
+
+export async function detectUserInChatList(
+  aiClient: AIClient,
+  targetName: string
+): Promise<{ found: boolean; coords?: [number, number] }> {
+  try {
+    const { captureActiveWindow } = await import('./screenshot-utils')
+    const screenshotResult = await captureActiveWindow()
+    if (!screenshotResult.success || !screenshotResult.screenshotBase64) {
+      return { found: false }
+    }
+
+    const prompt = [
+      '你是一个微信桌面端分析专家。',
+      '',
+      '## 场景',
+      '微信主界面。左侧是聊天联系人列表，每一行显示联系人头像和名称/备注。',
+      '',
+      '## 你的任务',
+      `在左侧聊天列表中查找名称为 "${targetName}" 的联系人。`,
+      '如果找到了，用 <point>x,y</point> 返回该行在列表中的中心坐标（0-1000归一化）。',
+      `如果没找到 "${targetName}"，输出 <point>0,0</point>。`,
+      '',
+      '只输出 point 坐标，不要输出其他内容。'
+    ].join('\\n')
+
+    const vlmResult = await aiClient.detectVision(prompt, screenshotResult.screenshotBase64)
+    const { parsePoint } = await import('./vision-utils')
+    const pt = parsePoint(vlmResult)
+    if (!pt || (pt[0] === 0 && pt[1] === 0)) {
+      return { found: false }
+    }
+
+    const { getActiveWindowInfo } = await import('./window-utils')
+    const winInfo = await getActiveWindowInfo()
+    if (!winInfo?.bounds || !winInfo?.display?.scaleFactor) {
+      return { found: false }
+    }
+
+    const { pointToScreenCoords } = await import('./vision-utils')
+    const coords = pointToScreenCoords(pt, winInfo.bounds, winInfo.display.scaleFactor)
+    console.log(`[VisionUtils] 在聊天列表中找到 "${targetName}"，坐标:`, coords)
+    return { found: true, coords: coords as [number, number] }
+  } catch {
+    return { found: false }
   }
 }

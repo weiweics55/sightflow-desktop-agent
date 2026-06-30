@@ -38,7 +38,8 @@ import {
   detectAddFriendSearchBox,
   analyzeAddFriendResult,
   detectAddToContactsButton,
-  verifySearchBoxInput
+  verifySearchBoxInput,
+  detectUserInChatList
 } from './rpa/vision-utils'
 import { getWechatWindowInfo } from './rpa/window-utils'
 
@@ -273,6 +274,26 @@ export class RPADevice implements DesktopDevice {
 
     console.log('[RPADevice] ===== 开始主动咨询流程 =====', { target })
 
+    // Phase 1: 先尝试 VLM 扫描左侧聊天列表，查找目标用户
+    console.log('[RPADevice] 尝试在聊天列表中查找:', target)
+    const scanResult = await detectUserInChatList(this.aiClient, target)
+    if (scanResult.found && scanResult.coords) {
+      console.log('[RPADevice] 在聊天列表中找到目标用户，直接点击进入会话')
+      const { getRobot, delay } = await import('./rpa/util')
+      const robot = getRobot()
+      if (robot) {
+        robot.moveMouse(scanResult.coords[0], scanResult.coords[1])
+        await delay(150)
+        robot.mouseClick('left')
+        await delay(800)
+        // 在会话输入框发送话术
+        const { sendReplyAction } = await import('./rpa/input-utils')
+        const sent = await sendReplyAction(this.appType, message)
+        return sent ? { success: true } : { success: false, error: '主动咨询发送失败' }
+      }
+    }
+
+    console.log('[RPADevice] 聊天列表中未找到，改用搜索方式')
     // VLM 检测主界面搜索框（同时填充 chatMainArea / 输入框缓存）
     const layout = await detectWechatLayout(this.aiClient, this.appType)
     if (!layout.success || !layout.searchInputBox) {
@@ -375,7 +396,7 @@ export class RPADevice implements DesktopDevice {
       return { success: false, error: 'AI Client 未初始化' }
     }
     console.log('[RPADevice] ===== 开始添加好友流程 =====')
-    console.log('[RPADevice] 搜索词:', searchQuery, '验证消息:', verifyMessage)
+    console.log('[RPADevice] 搜索词:', searchQuery, '验证消息:', verifyMessage, '备注:', remark)
 
     const steps = createAddFriendSteps()
     let result: { success: boolean; error?: string; outcome?: string }
@@ -439,10 +460,10 @@ export class RPADevice implements DesktopDevice {
           console.log('[RPADevice] --- Step 7: VLM 定位添加到通讯录按钮 ---')
           const btnResult = await detectAddToContactsButton(this.aiClient!, this.appType)
           if (!btnResult.success || !btnResult.coordinates) {
-            result = {
-              success: false,
-              error: `未检测到添加到通讯录按钮: ${btnResult.error || '未知'}`
-            }
+            // 添加朋友界面没有发现「添加到通讯录」文字/按钮，表示添加好友失败
+            const failReason = `添加好友失败: 未在添加朋友界面找到「添加到通讯录」按钮 — ${btnResult.error || '可能对方已设置隐私限制或账号异常'}`
+            console.error('[RPADevice]', failReason)
+            result = { success: false, error: failReason }
             return result
           }
           const addBtnCoords = btnResult.coordinates

@@ -1,4 +1,4 @@
-# 灵狐微聊AI v3.1 — sightflow-desktop-agent 落地文档
+# 灵狐微聊AI v3.1 — linghu-wechat-ai 落地文档
 
 > 文档版本：v1.0  
 > 最后更新：2026-06-29  
@@ -6,7 +6,7 @@
 
 ## 目标
 
-在现有 TS/Electron VLM RPA 项目 `sightflow-desktop-agent` 上落地 v3.1 业务能力（A-/R- 人机分流、预约到店转人工、运行状态心跳、消息监听增强）。
+在现有 TS/Electron VLM RPA 项目 `linghu-wechat-ai` 上落地 v3.1 业务能力（A-/R- 人机分流、预约到店转人工、运行状态心跳、消息监听增强）。
 
 ## 现状基线（已具备，复用而非重写）
 

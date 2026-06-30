@@ -147,10 +147,17 @@ export async function getWechatWindowInfo(appType: AppType) {
         : IS_MAC
           ? await getWechatWindowInMac(appType)
           : null
-      if (!wechatWindow) return null
+      if (!wechatWindow) {
+        // 窗口已退出，立即清除缓存避免返回过期数据
+        wechatWindowInfoCache.delete(appType)
+        return null
+      }
 
       const bounds = getWindowBounds(wechatWindow)
-      if (!validateWindowBounds(bounds)) return null
+      if (!validateWindowBounds(bounds)) {
+        wechatWindowInfoCache.delete(appType)
+        return null
+      }
 
       const display = screen.getDisplayMatching({
         x: bounds.x,
@@ -169,6 +176,7 @@ export async function getWechatWindowInfo(appType: AppType) {
       return result
     } catch (e) {
       console.error('getWechatWindowInfo error:', e)
+      wechatWindowInfoCache.delete(appType)
       return null
     } finally {
       wechatWindowInfoPendingPromises.delete(appType)

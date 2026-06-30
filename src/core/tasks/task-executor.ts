@@ -47,6 +47,11 @@ export class TaskExecutor {
         // 若 payload 有 leadId 但无 remark，自动生成 A-{leadId} 备注
         const remark = p.remark ?? (p.leadId ? buildAiRemark(p.leadId) : undefined)
 
+        console.log(
+          '[TaskExecutor] add_friend payload:',
+          JSON.stringify({ target: p.target, verifyMessage: p.verifyMessage, remark, leadId: p.leadId })
+        )
+
         const r = await device.addFriend(p.target, p.verifyMessage, remark)
 
         const outcomeEventMap: Partial<Record<string, CrmEvent>> = {

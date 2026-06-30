@@ -19,7 +19,7 @@ export async function runAddContactTest() {
     // 主应用和 CLI 测试可能使用不同的 userData 路径。
     // 优先尝试 package.json name 对应的目录（electron-vite dev 使用的路径）。
     const possibleDirs = [
-      join(app.getPath('appData'), 'sightflow-desktop-agent'),
+      join(app.getPath('appData'), 'linghu-wechat-ai'),
       app.getPath('userData')
     ]
 
