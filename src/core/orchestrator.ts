@@ -250,7 +250,7 @@ export class Orchestrator {
         }
         this.log(
           'thinking',
-          `找到 A- 联系人，坐标 (${target.coords[0]}, ${target.coords[1]})，点击进入会话`
+          `找到有未读消息的 A- 联系人，坐标 (${target.coords[0]}, ${target.coords[1]})，点击进入会话`
         )
         await this.opts.device.clickUnreadContact(target.coords)
         await delay(800)
