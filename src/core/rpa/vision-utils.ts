@@ -1297,11 +1297,14 @@ export async function detectRemarkPrefix(
     ].join('\\n')
 
     const vlmResult = await aiClient.detectVision(prompt, screenshotResult.screenshotBase64)
+    console.log('[VisionUtils] detectRemarkPrefix VLM 返回:', vlmResult.trim())
     const trimmed = vlmResult.trim().toUpperCase()
     if (trimmed === 'A') return 'A'
     if (trimmed === 'R') return 'R'
+    console.log('[VisionUtils] detectRemarkPrefix 未匹配 A/R，返回 null')
     return null
-  } catch {
+  } catch (err) {
+    console.warn('[VisionUtils] detectRemarkPrefix 失败:', err)
     return null
   }
 }
