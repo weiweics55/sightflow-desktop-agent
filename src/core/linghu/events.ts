@@ -4,9 +4,17 @@
 
 export const CRM_EVENTS = [
   // ── 加好友生命周期 ──
-  'ADD_REQUEST_SENT',
-  'FRIEND_ACCEPTED',
-  'FRIEND_ADD_FAILED',
+  'ADD_REQUEST_SENT',    // 好友申请已发送
+  'FRIEND_ACCEPTED',     // 好友已通过
+  'FRIEND_ADD_FAILED',   // 好友添加失败
+  'ADD_LIMIT_REACHED',   // 今日添加达上限
+  'ADD_BLOCKED',         // 申请被拉黑
+  'ADD_RATE_LIMITED',    // 添加频率受限
+  'ADD_BATCH_DONE',      // 本轮批量添加完成
+  'REQUEST_EXPIRED',     // 申请已过期
+  'REQUEST_REJECTED',    // 申请被拒绝
+  'ALREADY_FRIEND',      // 已是好友
+  'USER_NOT_FOUND',      // 账号搜索不到
 
   // ── 消息生命周期 ──
   'MESSAGE_RECEIVED',
@@ -27,10 +35,12 @@ export const CRM_EVENTS = [
   'AI_HANDOVER_COMPLETE',
 
   // ── 运行状态心跳 ──
-  'STATUS_IDLE',
-  'STATUS_BUSY',
-  'STATUS_LIMIT_REACHED',
-  'STATUS_UI_ANOMALY',
+  'STATUS_IDLE',          // 运行状态：空闲
+  'STATUS_BUSY',          // 运行状态：忙碌
+  'STATUS_LIMIT_REACHED', // 运行状态：今日达上限
+  'STATUS_UI_ANOMALY',    // 运行状态：界面异常
+  'HEARTBEAT_DELAYED',    // 心跳延迟（120s未收到）
+  'UI_ANOMALY_ALERT',     // 界面异常告警
 
   // ── 语音兜底（CR-01 搁置） ──
   'VOICE_ESCALATE_TO_HUMAN',

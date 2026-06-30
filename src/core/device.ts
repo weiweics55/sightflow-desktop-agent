@@ -107,7 +107,7 @@ export interface DesktopDevice {
     searchQuery: string,
     verifyMessage?: string,
     remark?: string
-  ): Promise<{ success: boolean; error?: string }>
+  ): Promise<{ success: boolean; error?: string; outcome?: string }>
 
   /**
    * 主动咨询：在主界面搜索目标用户 → 进入会话 → 发送话术。

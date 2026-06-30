@@ -49,19 +49,24 @@ export class TaskExecutor {
 
         const r = await device.addFriend(p.target, p.verifyMessage, remark)
 
-        // 成功后上报事件
-        if (r.success) {
-          await this.deps.reportEvent?.('ADD_REQUEST_SENT', {
-            leadId: p.leadId,
-            remark
-          })
-        } else {
-          await this.deps.reportEvent?.('FRIEND_ADD_FAILED', {
-            leadId: p.leadId,
-            target: p.target,
-            error: r.error
-          })
+        const outcomeEventMap: Partial<Record<string, CrmEvent>> = {
+          sent:           'ADD_REQUEST_SENT',
+          already_friend: 'ALREADY_FRIEND',
+          already_sent:   'ADD_REQUEST_SENT',
+          not_found:      'USER_NOT_FOUND',
+          blocked:        'ADD_BLOCKED',
+          rate_limited:   'ADD_RATE_LIMITED',
         }
+        const event: CrmEvent = r.outcome
+          ? (outcomeEventMap[r.outcome] ?? 'FRIEND_ADD_FAILED')
+          : r.success ? 'ADD_REQUEST_SENT' : 'FRIEND_ADD_FAILED'
+
+        await this.deps.reportEvent?.(event, {
+          leadId: p.leadId,
+          target: p.target,
+          outcome: r.outcome,
+          error: r.error
+        })
         return { success: r.success, message: r.error }
       }
 
