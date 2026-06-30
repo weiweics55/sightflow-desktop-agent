@@ -127,6 +127,14 @@ export interface DesktopDevice {
   getWindowHealth?(): Promise<boolean>
 
   /**
+   * 在联系人列表中找到第一个可处理的未读联系人（备注以 A- 开头且有红点）。
+   * 必须在点击联系人之前调用，避免点击后消除红点并同步到手机端。
+   * 返回屏幕绝对坐标，或 null（无 A- 未读联系人）。
+   * 仅 RPADevice 实现。
+   */
+  findHandleableUnreadContact?(): Promise<{ coords: [number, number] } | null>
+
+  /**
    * 检测当前聊天窗口顶部备注前缀（VLM 识别）。
    * 返回 'A'=AI跟进 / 'R'=人工跟进 / null=未识别或无前缀。
    * 仅 RPADevice 实现。

@@ -302,6 +302,20 @@ export class RPADevice implements DesktopDevice {
   }
 
   /**
+   * 在联系人列表中找到第一个备注以 A- 开头且有未读红点的联系人。
+   * 点击前调用，避免点击后消除红点同步到手机端。
+   */
+  async findHandleableUnreadContact(): Promise<{ coords: [number, number] } | null> {
+    if (!this.aiClient) return null
+    try {
+      const { detectHandleableUnreadContact } = await import('./rpa/vision-utils')
+      return await detectHandleableUnreadContact(this.aiClient, this.appType)
+    } catch {
+      return null
+    }
+  }
+
+  /**
    * VLM 检测当前聊天窗口顶部备注前缀。
    * Phase 4: 用于未读路径的前缀闸门（R-跳过，A-/null 正常处理）。
    */

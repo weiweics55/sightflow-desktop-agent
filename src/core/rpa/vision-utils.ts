@@ -1024,6 +1024,56 @@ export async function detectFriendRequestDialog(
   }
 }
 
+// ── 点击前预检：找联系人列表中第一个 A- 未读联系人 ──
+
+/**
+ * 在联系人列表中找到第一个满足条件的未读联系人（备注以 A- 开头且有红点）。
+ *
+ * 必须在点击任何联系人之前调用，避免因打开聊天消除红点并同步到手机端。
+ * 返回该联系人的屏幕绝对坐标，或 null（无 A- 未读联系人）。
+ */
+export async function detectHandleableUnreadContact(
+  aiClient: AIClient,
+  appType: AppType
+): Promise<{ coords: [number, number] } | null> {
+  try {
+    const screenshotResult = await captureWechatWindow(appType)
+    if (!screenshotResult.success || !screenshotResult.screenshotBase64) return null
+
+    const windowInfo = await getWindowInfo(appType, false)
+    if (!windowInfo?.bounds || !windowInfo?.scaleFactor) return null
+
+    const prompt = [
+      '你是一个微信桌面端分析专家。',
+      '',
+      '## 任务',
+      '查看微信聊天列表（左侧联系人列表面板）。',
+      '找到满足以下两个条件的第一个联系人（最顶部的）：',
+      '1. 头像右上角有红点（有未读消息）',
+      '2. 联系人名称/备注以 "A-" 开头',
+      '',
+      '如果找到，输出该联系人的中心坐标（相对于图片，范围 0-1000）：',
+      '<point>x,y</point>',
+      '',
+      '如果没有找到（无未读联系人以 A- 开头，或无未读消息），输出：none'
+    ].join('\n')
+
+    const vlmResult = await aiClient.detectVision(prompt, screenshotResult.screenshotBase64)
+    console.log('[VisionUtils] detectHandleableUnreadContact VLM 返回:', vlmResult.trim())
+
+    if (vlmResult.trim().toLowerCase() === 'none') return null
+
+    const point = parsePoint(vlmResult)
+    if (!point) return null
+
+    const coords = pointToScreenCoords(point, windowInfo.bounds, windowInfo.scaleFactor)
+    return { coords }
+  } catch (error) {
+    console.error('[VisionUtils] detectHandleableUnreadContact 失败:', error)
+    return null
+  }
+}
+
 // ── 检测聊天窗口备注前缀（A-/R-）──
 
 export async function detectRemarkPrefix(
