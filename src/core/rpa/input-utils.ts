@@ -295,20 +295,17 @@ export async function sendMessageToTargetAction(
 export type ClickPolicy = 'single' | 'double'
 
 /**
- * 默认点击策略：仅微信桌面端需要双击红点切换会话；
- * 企业微信、钉钉、飞书、Slack、Telegram 以及任何 generic 应用都用单击。
+ * 默认点击策略：单击聊天入口区域，展开联系人列表；
+ * 后续由 findHandleableUnreadContact 找到目标联系人后再单击进入会话。
  */
-export function defaultClickPolicy(appType: AppType): ClickPolicy {
-  return appType === 'wechat' ? 'double' : 'single'
+export function defaultClickPolicy(_appType: AppType): ClickPolicy {
+  return 'single'
 }
 
 /**
- * 业务原子 3：点击红点区域激活未读消息（纯视觉路线）
+ * 业务原子 3：单击聊天入口区域，展开联系人列表（纯视觉路线）
  *
- * 参考 whatsapp-agent-demo 的 activeUnreadByClick：
- * - 微信场景：双击红点区域（单击只是展开，双击才会切换）
- * - 企业微信、通用 IM 场景：单击即可
- *
+ * 正确流程：单击入口 → findHandleableUnreadContact 扫描列表 → clickUnreadContact 进入目标会话。
  * 旧签名 (coords, appType) 仍然支持；想显式指定策略时传第三个参数。
  */
 export async function activeUnreadByClickAction(

@@ -367,8 +367,8 @@ export class RPADevice implements DesktopDevice {
   }
 
   /**
-   * 点击红点区域激活未读消息（视觉路线）
-   * 微信场景双击，企业微信场景单击
+   * 单击聊天入口区域展开联系人列表（视觉路线）
+   * 后续由 findHandleableUnreadContact 找目标联系人，clickUnreadContact 进入会话
    */
   async activeUnreadByClick(coordinates: [number, number]): Promise<void> {
     await activeUnreadByClickAction(coordinates, this.appType)
