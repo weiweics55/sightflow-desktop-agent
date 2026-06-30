@@ -85,6 +85,11 @@ export class TaskScheduler {
     return this.currentTask?.type
   }
 
+  /** 当前是否有任务正在执行，供编排器跳过非必要感知操作。 */
+  get isProcessing(): boolean {
+    return this.processing
+  }
+
   /** 入队（去重 + 持久化 pending）。返回 false 表示重复或已完成被丢弃。 */
   enqueue(task: TaskItem): boolean {
     if (this.idSet.has(task.id)) return false

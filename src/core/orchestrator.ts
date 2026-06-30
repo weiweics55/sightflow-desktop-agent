@@ -21,7 +21,6 @@ import { getWechatWindowInfo } from './rpa/window-utils'
 import { clearLayoutCache } from './rpa/vision-utils'
 import { delay } from './rpa/util'
 import { HeartbeatService } from './linghu/heartbeat'
-import { shouldHandleChat } from './linghu/remark'
 
 /** 运行模式：auto = 全自动任务编排；assisted = 仅监控聊天变化 + 上传 CRM 等人工指令。 */
 export type OperationMode = 'auto' | 'assisted'
@@ -212,6 +211,8 @@ export class Orchestrator {
   // ── 检测器 B：未读消息 → 打开会话 → 上传 CRM → 生成回复任务 ──
   private async checkUnread(): Promise<void> {
     if (!this.running || this.checkingUnread || this.reinitializing) return
+    // 任务执行期间跳过粗检测：避免在微信 UI 被任务占用时触发截图和像素扫描
+    if (this.scheduler.isProcessing) return
     this.checkingUnread = true
     try {
       const unread = await this.opts.device.hasUnreadMessage()
@@ -223,16 +224,20 @@ export class Orchestrator {
         await this.opts.device.activeUnreadByClick(entrance)
         await delay(600)
 
-        const contact = await this.opts.device.isChatContactUnread()
-        if (contact.firstContactCoords) {
-          await this.opts.device.clickUnreadContact(contact.firstContactCoords)
-          await delay(500)
+        // 前缀闸门（点击前）：VLM 扫描联系人列表，只处理备注以 A- 开头且有红点的联系人
+        const target = await this.opts.device.findHandleableUnreadContact?.()
+        if (!target) {
+          this.log('skip', '无 A- 开头的未读联系人，跳过本次检测')
+          return
         }
+        this.log('thinking', `找到 A- 联系人，坐标 ${target.coords}，点击进入会话`)
+        await this.opts.device.clickUnreadContact(target.coords)
+        await delay(500)
 
-        // Phase 4: 前缀闸门 — R- 跳过不回复
+        // 二次验证：确认打开的会话备注前缀确实是 A-（防止 VLM 误判）
         const prefix = await this.opts.device.detectRemarkPrefix?.()
-        if (!shouldHandleChat(prefix ?? null)) {
-          this.log('skip', `前缀闸门: 备注为 R-（人工跟进中），跳过自动回复`)
+        if (prefix !== 'A') {
+          this.log('skip', `二次验证失败：会话备注前缀为 "${prefix ?? '未识别'}"，非 A-，跳过`)
           return
         }
 

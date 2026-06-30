@@ -1,4 +1,4 @@
-import { app, shell, BrowserWindow, ipcMain, desktopCapturer } from 'electron'
+import { app, shell, BrowserWindow, ipcMain, desktopCapturer, screen } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
@@ -239,10 +239,19 @@ function getExperienceStore(): ExperienceStore {
 }
 
 function createWindow(): void {
+  const winWidth = 430
+  const winHeight = 820
+  const { width: sw, height: sh } = screen.getPrimaryDisplay().workAreaSize
+  const margin = 16
+  const defaultX = sw - winWidth - margin
+  const defaultY = Math.round((sh - winHeight) / 2)
+
   // Create the browser window.
   const mainWindow = new BrowserWindow({
-    width: 430,
-    height: 820,
+    width: winWidth,
+    height: winHeight,
+    x: defaultX,
+    y: defaultY,
     minWidth: 400,
     minHeight: 720,
     show: false,

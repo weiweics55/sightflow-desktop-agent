@@ -1024,6 +1024,178 @@ export async function detectFriendRequestDialog(
   }
 }
 
+// ── 加好友流程：输入验证 + 结果判断 ──
+
+/**
+ * 验证搜索框内容是否与预期一致（用于搜索输入后的二次校验）。
+ */
+export async function verifySearchBoxInput(
+  aiClient: AIClient,
+  appType: AppType,
+  expected: string
+): Promise<{ matches: boolean; actual: string }> {
+  try {
+    const { captureWindowByTitle } = await import('./screenshot-utils')
+    const shot = await captureWindowByTitle('添加朋友', appType)
+    const base64 = shot.success ? shot.screenshotBase64 : null
+
+    let screenshotBase64 = base64
+    if (!screenshotBase64) {
+      const { captureActiveWindow } = await import('./screenshot-utils')
+      const active = await captureActiveWindow()
+      screenshotBase64 = active.screenshotBase64 ?? null
+    }
+    if (!screenshotBase64) return { matches: false, actual: '' }
+
+    const prompt =
+      '微信"添加朋友"搜索窗口中，搜索输入框当前显示的文字是什么？\n只输出文字内容，若为空输出 empty。'
+    const result = await aiClient.detectVision(prompt, screenshotBase64)
+    const actual = result.trim()
+    const matches =
+      actual.toLowerCase() !== 'empty' &&
+      actual.toLowerCase().includes(expected.trim().toLowerCase())
+    console.log('[VisionUtils] verifySearchBoxInput:', { expected, actual, matches })
+    return { matches, actual }
+  } catch (err) {
+    console.warn('[VisionUtils] verifySearchBoxInput 失败:', err)
+    return { matches: true, actual: '' } // 失败时默认通过，不阻断流程
+  }
+}
+
+/**
+ * 验证申请添加朋友对话框中的输入内容是否正确。
+ */
+export async function verifyDialogInputs(
+  aiClient: AIClient,
+  appType: AppType,
+  expectedVerify?: string,
+  expectedRemark?: string
+): Promise<{ verifyOk: boolean; remarkOk: boolean }> {
+  try {
+    const { captureActiveWindow } = await import('./screenshot-utils')
+    const shot = await captureActiveWindow()
+    if (!shot.screenshotBase64) return { verifyOk: true, remarkOk: true }
+
+    const prompt = [
+      '在"申请添加朋友"对话框中，读取：',
+      '1. 验证消息大文本框中的内容',
+      '2. 备注输入框中的内容（若无备注框输出 none）',
+      '以 JSON 格式回复：{"verify": "内容或empty", "remark": "内容或empty或none"}'
+    ].join('\n')
+
+    const raw = await aiClient.detectVision(prompt, shot.screenshotBase64)
+    let parsed: { verify?: string; remark?: string } = {}
+    try {
+      const jsonMatch = raw.match(/\{[\s\S]*\}/)
+      if (jsonMatch) parsed = JSON.parse(jsonMatch[0])
+    } catch {
+      console.warn('[VisionUtils] verifyDialogInputs JSON 解析失败:', raw)
+      return { verifyOk: true, remarkOk: true }
+    }
+
+    const verifyOk = !expectedVerify ||
+      (!!parsed.verify && parsed.verify.toLowerCase() !== 'empty' &&
+       parsed.verify.includes(expectedVerify.slice(0, 8)))
+    const remarkOk = !expectedRemark ||
+      (!!parsed.remark && parsed.remark.toLowerCase() !== 'empty' &&
+       parsed.remark.toLowerCase() !== 'none' &&
+       parsed.remark.includes(expectedRemark.slice(0, 8)))
+
+    console.log('[VisionUtils] verifyDialogInputs:', { parsed, verifyOk, remarkOk })
+    return { verifyOk, remarkOk }
+  } catch (err) {
+    console.warn('[VisionUtils] verifyDialogInputs 失败:', err)
+    return { verifyOk: true, remarkOk: true }
+  }
+}
+
+/**
+ * 点击"确定"发送好友申请后，判断界面状态（申请结果）。
+ */
+export async function analyzeAddRequestResult(
+  aiClient: AIClient,
+  appType: AppType
+): Promise<'sent' | 'blocked' | 'rate_limited' | 'still_open' | 'error'> {
+  try {
+    const { captureActiveWindow } = await import('./screenshot-utils')
+    const shot = await captureActiveWindow()
+    if (!shot.screenshotBase64) return 'sent'
+
+    const prompt = [
+      '点击"确定"发送好友申请后，判断当前界面状态：',
+      '- sent：对话框已关闭，申请已发送',
+      '- blocked：提示被拉黑或无法添加此用户',
+      '- rate_limited：提示添加太频繁或超出限制',
+      '- still_open：申请对话框仍然打开（未成功发送）',
+      '- error：其他错误提示',
+      '只输出以上一个关键词。'
+    ].join('\n')
+
+    const raw = await aiClient.detectVision(prompt, shot.screenshotBase64)
+    const trimmed = raw.trim().toLowerCase()
+    console.log('[VisionUtils] analyzeAddRequestResult:', trimmed)
+
+    if (trimmed.includes('blocked')) return 'blocked'
+    if (trimmed.includes('rate_limited') || trimmed.includes('rate')) return 'rate_limited'
+    if (trimmed.includes('still_open') || trimmed.includes('still')) return 'still_open'
+    if (trimmed.includes('error')) return 'error'
+    return 'sent'
+  } catch (err) {
+    console.warn('[VisionUtils] analyzeAddRequestResult 失败，默认视为已发送:', err)
+    return 'sent'
+  }
+}
+
+// ── 点击前预检：找联系人列表中第一个 A- 未读联系人 ──
+
+/**
+ * 在联系人列表中找到第一个满足条件的未读联系人（备注以 A- 开头且有红点）。
+ *
+ * 必须在点击任何联系人之前调用，避免因打开聊天消除红点并同步到手机端。
+ * 返回该联系人的屏幕绝对坐标，或 null（无 A- 未读联系人）。
+ */
+export async function detectHandleableUnreadContact(
+  aiClient: AIClient,
+  appType: AppType
+): Promise<{ coords: [number, number] } | null> {
+  try {
+    const screenshotResult = await captureWechatWindow(appType)
+    if (!screenshotResult.success || !screenshotResult.screenshotBase64) return null
+
+    const windowInfo = await getWindowInfo(appType, false)
+    if (!windowInfo?.bounds || !windowInfo?.scaleFactor) return null
+
+    const prompt = [
+      '你是一个微信桌面端分析专家。',
+      '',
+      '## 任务',
+      '查看微信聊天列表（左侧联系人列表面板）。',
+      '找到满足以下两个条件的第一个联系人（最顶部的）：',
+      '1. 头像右上角有红点（有未读消息）',
+      '2. 联系人名称/备注以 "A-" 开头',
+      '',
+      '如果找到，输出该联系人的中心坐标（相对于图片，范围 0-1000）：',
+      '<point>x,y</point>',
+      '',
+      '如果没有找到（无未读联系人以 A- 开头，或无未读消息），输出：none'
+    ].join('\n')
+
+    const vlmResult = await aiClient.detectVision(prompt, screenshotResult.screenshotBase64)
+    console.log('[VisionUtils] detectHandleableUnreadContact VLM 返回:', vlmResult.trim())
+
+    if (vlmResult.trim().toLowerCase() === 'none') return null
+
+    const point = parsePoint(vlmResult)
+    if (!point) return null
+
+    const coords = pointToScreenCoords(point, windowInfo.bounds, windowInfo.scaleFactor)
+    return { coords }
+  } catch (error) {
+    console.error('[VisionUtils] detectHandleableUnreadContact 失败:', error)
+    return null
+  }
+}
+
 // ── 检测聊天窗口备注前缀（A-/R-）──
 
 export async function detectRemarkPrefix(

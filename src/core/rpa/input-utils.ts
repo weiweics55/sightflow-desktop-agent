@@ -9,6 +9,9 @@ const IS_MAC = process.platform === 'darwin'
 import { delay, randomDelayIn, getRobot } from './util'
 import { getInputSimulator } from './input-simulator'
 
+/** 当前是否为硬件 USB 模式（由硬件 DLL 控制输入节奏，不添加软件层文字输入延迟） */
+const isHW = () => getInputSimulator().mode === 'hardware'
+
 // 原版 whatsapp-agent-demo 的贝塞尔曲线仿人滑动
 async function humanLikeMove(
   targetX: number,
@@ -348,7 +351,7 @@ export async function humanLikeType(text: string): Promise<void> {
 
   // 写入剪切板（支持中文等任意字符）
   clipboard.writeText(text)
-  await delay(50 + Math.random() * 60)
+  if (!isHW()) await delay(50 + Math.random() * 60)
   console.log('[humanLikeType] 粘贴输入:', text.slice(0, 30) + (text.length > 30 ? '...' : ''))
 
   if (sim.mode === 'hardware') {
@@ -367,7 +370,7 @@ export async function humanLikeType(text: string): Promise<void> {
       robot.keyTap('v', ['control'])
     }
   }
-  await delay(80 + Math.random() * 100)
+  if (!isHW()) await delay(80 + Math.random() * 100)
   console.log('[humanLikeType] 粘贴完成')
 }
 
@@ -416,11 +419,11 @@ export function createAddFriendSteps(): AddFriendSteps {
       if (!robot) throw new Error('RobotJS 未初始化')
       console.log('[addFriend] Step 4: 输入搜索词:', query)
       robot.keyTap('a', ['control'])
-      await delay(80)
+      if (!isHW()) await delay(80)
       robot.keyTap('backspace')
-      await delay(120)
+      if (!isHW()) await delay(120)
       await humanLikeType(query)
-      await delay(400)
+      if (!isHW()) await delay(400)
     },
     async confirmSearch(_searchBtnCoords?: [number, number]): Promise<void> {
       if (!robot) throw new Error('RobotJS 未初始化')
@@ -451,7 +454,7 @@ export async function sendFriendRequestAction(
   aiClient?: AIClient | null,
   appType?: AppType,
   addBtnCoords?: [number, number]
-): Promise<void> {
+): Promise<{ result: 'sent' | 'blocked' | 'rate_limited' | 'error' }> {
   const robot = getRobot()
   if (!robot) throw new Error('RobotJS 未初始化')
 
@@ -503,18 +506,18 @@ export async function sendFriendRequestAction(
       await humanLikeMove(remarkCoords[0], remarkCoords[1])
       await randomDelayIn(100, 180)
       robot.mouseClick('left')
-      await delay(300)
+      if (!isHW()) await delay(300)
     } else {
       robot.keyTap('tab')
-      await delay(150)
+      if (!isHW()) await delay(150)
     }
     console.log('[addFriend] 填写备注:', remark)
     robot.keyTap('a', ['control'])
-    await delay(80)
+    if (!isHW()) await delay(80)
     robot.keyTap('backspace')
-    await delay(100)
+    if (!isHW()) await delay(100)
     await humanLikeType(remark)
-    await delay(400)
+    if (!isHW()) await delay(400)
   }
 
   // 填写验证消息（后）
@@ -524,15 +527,53 @@ export async function sendFriendRequestAction(
       await humanLikeMove(verifyCoords[0], verifyCoords[1])
       await randomDelayIn(100, 180)
       robot.mouseClick('left')
-      await delay(300)
+      if (!isHW()) await delay(300)
     }
     console.log('[addFriend] 填写验证消息:', verifyMessage)
     robot.keyTap('a', ['control'])
-    await delay(80)
+    if (!isHW()) await delay(80)
     robot.keyTap('backspace')
-    await delay(120)
+    if (!isHW()) await delay(120)
     await humanLikeType(verifyMessage)
-    await delay(400)
+    if (!isHW()) await delay(400)
+  }
+
+  // 二次验证对话框输入内容
+  if (aiClient && appType && (verifyMessage || remark)) {
+    try {
+      const { verifyDialogInputs } = await import('./vision-utils')
+      const check = await verifyDialogInputs(aiClient, appType, verifyMessage, remark)
+      if (verifyMessage && !check.verifyOk) {
+        console.warn('[addFriend] 验证消息内容验证失败，重新输入')
+        if (verifyCoords) {
+          await humanLikeMove(verifyCoords[0], verifyCoords[1])
+          await randomDelayIn(100, 180)
+          robot.mouseClick('left')
+        }
+        robot.keyTap('a', ['control'])
+        if (!isHW()) await delay(80)
+        robot.keyTap('backspace')
+        if (!isHW()) await delay(120)
+        await humanLikeType(verifyMessage)
+        if (!isHW()) await delay(400)
+      }
+      if (remark && !check.remarkOk) {
+        console.warn('[addFriend] 备注内容验证失败，重新输入')
+        if (remarkCoords) {
+          await humanLikeMove(remarkCoords[0], remarkCoords[1])
+          await randomDelayIn(100, 180)
+          robot.mouseClick('left')
+        }
+        robot.keyTap('a', ['control'])
+        if (!isHW()) await delay(80)
+        robot.keyTap('backspace')
+        if (!isHW()) await delay(100)
+        await humanLikeType(remark)
+        if (!isHW()) await delay(400)
+      }
+    } catch (err) {
+      console.warn('[addFriend] 对话框输入验证失败，继续发送:', err)
+    }
   }
 
   // 点击确定
@@ -543,7 +584,23 @@ export async function sendFriendRequestAction(
     robot.mouseClick('left')
   }
   await delay(800)
+
+  // 分析申请结果
+  if (aiClient && appType) {
+    try {
+      const { analyzeAddRequestResult } = await import('./vision-utils')
+      const requestResult = await analyzeAddRequestResult(aiClient, appType)
+      console.log('[addFriend] 申请结果:', requestResult)
+      if (requestResult === 'blocked') return { result: 'blocked' }
+      if (requestResult === 'rate_limited') return { result: 'rate_limited' }
+      if (requestResult === 'error') return { result: 'error' }
+    } catch (err) {
+      console.warn('[addFriend] 申请结果分析失败，默认视为已发送:', err)
+    }
+  }
+
   console.log('[addFriend] 发送好友请求完成')
+  return { result: 'sent' }
 }
 
 /**

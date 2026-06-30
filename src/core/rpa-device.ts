@@ -37,7 +37,8 @@ import {
   detectAddFriendMenuItem,
   detectAddFriendSearchBox,
   analyzeAddFriendResult,
-  detectAddToContactsButton
+  detectAddToContactsButton,
+  verifySearchBoxInput
 } from './rpa/vision-utils'
 import { getWechatWindowInfo } from './rpa/window-utils'
 
@@ -302,6 +303,20 @@ export class RPADevice implements DesktopDevice {
   }
 
   /**
+   * 在联系人列表中找到第一个备注以 A- 开头且有未读红点的联系人。
+   * 点击前调用，避免点击后消除红点同步到手机端。
+   */
+  async findHandleableUnreadContact(): Promise<{ coords: [number, number] } | null> {
+    if (!this.aiClient) return null
+    try {
+      const { detectHandleableUnreadContact } = await import('./rpa/vision-utils')
+      return await detectHandleableUnreadContact(this.aiClient, this.appType)
+    } catch {
+      return null
+    }
+  }
+
+  /**
    * VLM 检测当前聊天窗口顶部备注前缀。
    * Phase 4: 用于未读路径的前缀闸门（R-跳过，A-/null 正常处理）。
    */
@@ -355,7 +370,7 @@ export class RPADevice implements DesktopDevice {
     searchQuery: string,
     verifyMessage?: string,
     remark?: string
-  ): Promise<{ success: boolean; error?: string }> {
+  ): Promise<{ success: boolean; error?: string; outcome?: string }> {
     if (!this.aiClient) {
       return { success: false, error: 'AI Client 未初始化' }
     }
@@ -363,7 +378,7 @@ export class RPADevice implements DesktopDevice {
     console.log('[RPADevice] 搜索词:', searchQuery, '验证消息:', verifyMessage)
 
     const steps = createAddFriendSteps()
-    let result: { success: boolean; error?: string }
+    let result: { success: boolean; error?: string; outcome?: string }
 
     try {
       // Step 1: VLM 检测 + 按钮
@@ -397,6 +412,15 @@ export class RPADevice implements DesktopDevice {
       console.log('[RPADevice] --- Step 4: 输入搜索词 ---')
       await steps.typeSearchQuery(searchQuery)
 
+      // Step 4b: 二次验证搜索框内容
+      console.log('[RPADevice] --- Step 4b: 验证搜索词输入 ---')
+      const verifyInput = await verifySearchBoxInput(this.aiClient, this.appType, searchQuery)
+      if (!verifyInput.matches) {
+        console.warn('[RPADevice] 搜索词验证失败，重新输入:', verifyInput.actual, '->', searchQuery)
+        await steps.clickSearchBox(searchResult.coordinates)
+        await steps.typeSearchQuery(searchQuery)
+      }
+
       // Step 5: 确认搜索
       console.log('[RPADevice] --- Step 5: 确认搜索 ---')
       await steps.confirmSearch(searchResult.searchButtonCoords)
@@ -425,21 +449,31 @@ export class RPADevice implements DesktopDevice {
           console.log('[RPADevice] 添加到通讯录按钮坐标:', addBtnCoords)
 
           console.log('[RPADevice] --- Step 8: 点击按钮 + 填写申请对话框 ---')
-          await sendFriendRequestAction(
+          const reqResult = await sendFriendRequestAction(
             verifyMessage,
             remark,
             this.aiClient,
             this.appType,
             addBtnCoords
           )
-          result = { success: true, error: undefined }
+          if (reqResult.result === 'blocked') {
+            result = { success: false, error: '申请被拉黑', outcome: 'blocked' }
+          } else if (reqResult.result === 'rate_limited') {
+            result = { success: false, error: '添加频率受限', outcome: 'rate_limited' }
+          } else if (reqResult.result === 'error') {
+            result = { success: false, error: '申请发送失败', outcome: 'error' }
+          } else {
+            result = { success: true, outcome: 'sent' }
+          }
           return result
         }
         case 'already_sent':
-        case 'already_friend':
-          result = { success: true, error: analysis.description }
+          result = { success: true, error: analysis.description, outcome: 'already_sent' }
           return result
-        case 'loading':
+        case 'already_friend':
+          result = { success: true, error: analysis.description, outcome: 'already_friend' }
+          return result
+        case 'loading': {
           console.log('[RPADevice] 搜索结果加载中，再等2秒...')
           await new Promise((r) => setTimeout(r, 2000))
           const retry = await analyzeAddFriendResult(this.aiClient!, this.appType)
@@ -449,20 +483,23 @@ export class RPADevice implements DesktopDevice {
               result = { success: false, error: '重试后仍未检测到添加到通讯录按钮' }
               return result
             }
-            await sendFriendRequestAction(
+            const reqResult2 = await sendFriendRequestAction(
               verifyMessage,
               remark,
               this.aiClient,
               this.appType,
               btnResult2.coordinates
             )
-            result = { success: true }
+            result = reqResult2.result === 'sent'
+              ? { success: true, outcome: 'sent' }
+              : { success: false, error: `申请失败: ${reqResult2.result}`, outcome: reqResult2.result }
             return result
           }
           result = { success: false, error: retry.description || '搜索结果未显示' }
           return result
+        }
         case 'not_found':
-          result = { success: false, error: `未找到用户: ${analysis.description}` }
+          result = { success: false, error: `未找到用户: ${analysis.description}`, outcome: 'not_found' }
           return result
         default:
           result = { success: false, error: analysis.description || '未知搜索结果' }
@@ -470,11 +507,11 @@ export class RPADevice implements DesktopDevice {
       }
     } catch (err: any) {
       console.error('[RPADevice] 添加好友异常:', err)
-      result = { success: false, error: String(err) }
+      result = { success: false, error: String(err), outcome: 'error' }
       return result
     } finally {
       // 清理：按 Escape 关闭可能残留的「添加朋友」和「申请添加朋友」弹窗
-      steps.closeDialogs()
+      await steps.closeDialogs()
     }
   }
 }
