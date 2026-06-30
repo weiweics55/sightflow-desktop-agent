@@ -218,50 +218,41 @@ export class Orchestrator {
     this.reinitializing = false
   }
 
-  // ── 检测器 B：未读消息 → 打开会话 → 上传 CRM → 生成回复任务 ──
+  // ── 检测器 B：联系人列表变化 → 找 A- 未读联系人 → 点击 → 核对用户名 → 处理消息 ──
   private async checkUnread(): Promise<void> {
     if (!this.running || this.checkingUnread || this.reinitializing) return
-    // 任务执行期间跳过粗检测：避免在微信 UI 被任务占用时触发截图和像素扫描
     if (this.scheduler.isProcessing) return
     this.checkingUnread = true
     try {
-      const unread = await this.opts.device.hasUnreadMessage()
-      const entrance = unread.chatEntranceArea?.coordinates
-      if (!unread.hasUnread || !entrance) return
+      // Step 1: 检测联系人列表是否有变化（图像对比，快速门控）
+      const changed = await this.opts.device.hasContactListChanged?.()
+      if (!changed) return
+
+      // Step 2: VLM 扫描联系人列表，找有未读消息且备注以 A- 开头的联系人
+      const target = await this.opts.device.findHandleableUnreadContact?.()
+      if (!target) {
+        this.log('skip', '联系人列表有变化，但未找到有未读消息的 A- 联系人')
+        return
+      }
+      const label = target.username || `(${target.coords[0]}, ${target.coords[1]})`
+      this.log('thinking', `找到 A- 未读联系人 "${label}"，点击进入会话`)
 
       await this.mutex.runExclusive(async () => {
-        this.log(
-          'thinking',
-          `检测到未读消息，红点区域坐标: (${entrance[0]}, ${entrance[1]})，正在打开会话...`
-        )
-        await this.opts.device.activeUnreadByClick(entrance)
-        await delay(800)
-
-        // 前缀闸门（点击前）：VLM 扫描联系人列表，只处理备注以 A- 开头且有红点的联系人
-        let target = await this.opts.device.findHandleableUnreadContact?.()
-        if (!target) {
-          this.log('thinking', '未检测到 A- 未读联系人，等待布局稳定后重试...')
-          await delay(1500)
-          target = await this.opts.device.findHandleableUnreadContact?.()
-        }
-        if (!target) {
-          this.log('skip', '无 A- 开头的未读联系人，跳过本次检测')
-          return
-        }
-        this.log(
-          'thinking',
-          `找到有未读消息的 A- 联系人，坐标 (${target.coords[0]}, ${target.coords[1]})，点击进入会话`
-        )
+        // Step 3: 点击该联系人
         await this.opts.device.clickUnreadContact(target.coords)
-        await delay(800)
+        await delay(500)
 
-        // 二次验证：确认打开的会话备注前缀确实是 A-（防止 VLM 误判）
-        const prefix = await this.opts.device.detectRemarkPrefix?.()
-        if (prefix !== 'A') {
-          this.log('skip', `二次验证失败：会话备注前缀为 "${prefix ?? '未识别'}"，非 A-，跳过`)
-          return
+        // Step 4: 核对聊天页面用户名是否与识别结果一致
+        if (target.username) {
+          const verified = await this.opts.device.verifyOpenedContact?.(target.username)
+          if (!verified) {
+            this.log('skip', `用户名核对不一致，跳过（预期: ${target.username}）`)
+            return
+          }
+          this.log('thinking', `用户名核对通过: ${target.username}`)
         }
 
+        // Step 5: 上传截图 + CRM 分析 + 生成回复任务
         const shot = await this.opts.device.screenshot()
         const ref = await this.opts.crm.uploadScreenshot(shot, 'unread_chat')
         this.log('thinking', `已上传聊天截图: ${ref}`)

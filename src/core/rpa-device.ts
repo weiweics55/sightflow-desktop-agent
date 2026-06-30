@@ -46,6 +46,7 @@ import { getWechatWindowInfo } from './rpa/window-utils'
 export class RPADevice implements DesktopDevice {
   private appType: AppType = 'wechat'
   private aiClient: AIClient | null = null
+  private contactListSnapshot: Electron.NativeImage | null = null
 
   setAppType(appType: AppType): void {
     this.appType = appType
@@ -327,13 +328,59 @@ export class RPADevice implements DesktopDevice {
    * 在联系人列表中找到第一个备注以 A- 开头且有未读红点的联系人。
    * 点击前调用，避免点击后消除红点同步到手机端。
    */
-  async findHandleableUnreadContact(): Promise<{ coords: [number, number] } | null> {
+  async hasContactListChanged(): Promise<boolean> {
+    try {
+      const { captureWechatWindow } = await import('./rpa/screenshot-utils')
+      const { getLayoutCache } = await import('./rpa/vision-utils')
+      const { hasImageChanged } = await import('./rpa/image-compare')
+
+      const layout = getLayoutCache(this.appType)
+      const windowInfo = await getWechatWindowInfo(this.appType)
+
+      let crop: { x: number; y: number; width: number; height: number } | undefined
+      if (windowInfo?.bounds && layout?.firstContact?.bbox) {
+        const [x1, , x2] = layout.firstContact.bbox
+        const wb = windowInfo.bounds
+        const colX = Math.max(0, Math.floor((x1 / 1000) * wb.width) - 5)
+        const colW = Math.min(wb.width - colX, Math.ceil(((x2 - x1) / 1000) * wb.width) + 10)
+        crop = { x: colX, y: 0, width: colW, height: wb.height }
+      }
+
+      const result = await captureWechatWindow(this.appType, crop)
+      if (!result.success || !result.nativeImage) return true
+
+      const current = result.nativeImage
+      if (!this.contactListSnapshot) {
+        this.contactListSnapshot = current
+        return true
+      }
+
+      const changed = hasImageChanged(this.contactListSnapshot, current, 0.3)
+      if (changed) this.contactListSnapshot = current
+      return changed
+    } catch (err) {
+      console.warn('[RPADevice] hasContactListChanged 失败:', err)
+      return true
+    }
+  }
+
+  async findHandleableUnreadContact(): Promise<{ coords: [number, number]; username: string } | null> {
     if (!this.aiClient) return null
     try {
       const { detectHandleableUnreadContact } = await import('./rpa/vision-utils')
       return await detectHandleableUnreadContact(this.aiClient, this.appType)
     } catch {
       return null
+    }
+  }
+
+  async verifyOpenedContact(expectedUsername: string): Promise<boolean> {
+    if (!this.aiClient) return false
+    try {
+      const { verifyChatUsername } = await import('./rpa/vision-utils')
+      return await verifyChatUsername(this.aiClient, expectedUsername)
+    } catch {
+      return false
     }
   }
 

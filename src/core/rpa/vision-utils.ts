@@ -1220,15 +1220,14 @@ export async function analyzeAddRequestResult(
 // ── 点击前预检：找联系人列表中第一个 A- 未读联系人 ──
 
 /**
- * 在联系人列表中找到第一个满足条件的未读联系人（备注以 A- 开头且有红点）。
- *
- * 必须在点击任何联系人之前调用，避免因打开聊天消除红点并同步到手机端。
- * 返回该联系人的屏幕绝对坐标，或 null（无 A- 未读联系人）。
+ * 在联系人列表中找到第一个有未读消息且备注以 A- 开头的联系人。
+ * 返回屏幕绝对坐标 + 完整用户名，用于后续点击和用户名核对。
+ * 未读标志包括：红点、数字角标、名称加粗、消息预览加粗等任一形式。
  */
 export async function detectHandleableUnreadContact(
   aiClient: AIClient,
   appType: AppType
-): Promise<{ coords: [number, number] } | null> {
+): Promise<{ coords: [number, number]; username: string } | null> {
   try {
     const screenshotResult = await captureWechatWindow(appType)
     if (!screenshotResult.success || !screenshotResult.screenshotBase64) return null
@@ -1240,18 +1239,15 @@ export async function detectHandleableUnreadContact(
       '你是一个微信桌面端分析专家。',
       '',
       '## 任务',
-      '在微信聊天列表（左侧联系人面板）中，找到同时满足以下两个条件的联系人（列表中最靠上的那一个）：',
-      '条件1：该联系人的头像右上角有红色数字角标或红点（代表有未读消息）。',
-      '条件2：该联系人的名称或备注以 "A-" 开头（例如 "A-张三"、"A-客户001"）。',
-      '',
-      '## 严格要求',
-      '- 两个条件必须同时成立，缺一不可。',
-      '- 若联系人有 "A-" 前缀但头像右上角没有红点/角标，不符合条件。',
-      '- 若联系人有红点但名称不以 "A-" 开头，不符合条件。',
-      '- 不要猜测或假设红点存在，只输出你在截图中实际看到红点的联系人。',
+      '在微信聊天列表（左侧联系人面板）中，找到同时满足以下两个条件的联系人（列表中位置最靠上的）：',
+      '条件1：联系人名称或备注以 "A-" 开头（如 "A-张三"）。',
+      '条件2：该联系人有未读消息标志（红点/数字角标/名称加粗/消息预览加粗，任一均算）。',
       '',
       '## 输出格式',
-      '找到时，输出该联系人在图片中的中心坐标（0-1000 归一化）：<point>x,y</point>',
+      '找到时，以 JSON 格式输出（不要输出任何其他内容）：',
+      '{"username": "联系人完整名称（含A-前缀）", "coords": "x,y"}',
+      '其中 x,y 是该联系人在图片中的中心坐标（0-1000 归一化）。',
+      '',
       '未找到时，输出：none'
     ].join('\n')
 
@@ -1260,14 +1256,62 @@ export async function detectHandleableUnreadContact(
 
     if (vlmResult.trim().toLowerCase() === 'none') return null
 
+    // 解析 JSON 格式响应
+    const jsonMatch = vlmResult.match(/\{[\s\S]*"username"[\s\S]*"coords"[\s\S]*\}/)
+    if (jsonMatch) {
+      try {
+        const parsed = JSON.parse(jsonMatch[0]) as { username: string; coords: string }
+        const username = (parsed.username ?? '').trim()
+        const [cx, cy] = (parsed.coords ?? '').split(',').map(Number)
+        if (!username || isNaN(cx) || isNaN(cy)) return null
+        const coords = pointToScreenCoords({ x: cx, y: cy }, windowInfo.bounds, windowInfo.scaleFactor)
+        return { coords, username }
+      } catch {
+        /* fall through to point fallback */
+      }
+    }
+
+    // 降级：兼容旧 <point> 格式（无用户名）
     const point = parsePoint(vlmResult)
     if (!point) return null
-
     const coords = pointToScreenCoords(point, windowInfo.bounds, windowInfo.scaleFactor)
-    return { coords }
+    return { coords, username: '' }
   } catch (error) {
     console.error('[VisionUtils] detectHandleableUnreadContact 失败:', error)
     return null
+  }
+}
+
+/**
+ * 点击联系人后，核对聊天页面顶部显示的用户名是否与预期一致。
+ * 防止 VLM 坐标误差点到错误联系人。
+ */
+export async function verifyChatUsername(
+  aiClient: AIClient,
+  expectedUsername: string
+): Promise<boolean> {
+  try {
+    const { captureActiveWindow } = await import('./screenshot-utils')
+    const screenshotResult = await captureActiveWindow()
+    if (!screenshotResult.success || !screenshotResult.screenshotBase64) return false
+
+    const prompt = [
+      '查看微信聊天窗口顶部的联系人名称区域。',
+      '只输出该联系人的完整备注名或昵称，不要输出任何其他内容。'
+    ].join('\n')
+
+    const vlmResult = await aiClient.detectVision(prompt, screenshotResult.screenshotBase64)
+    const actualName = vlmResult.trim()
+    console.log(`[VisionUtils] verifyChatUsername VLM 返回: "${actualName}"，预期: "${expectedUsername}"`)
+
+    const a = actualName.toLowerCase()
+    const e = expectedUsername.toLowerCase()
+    const matched = a === e || a.includes(e) || e.includes(a)
+    console.log(`[VisionUtils] verifyChatUsername 核对: ${matched ? '✓ 一致' : '✗ 不一致'}`)
+    return matched
+  } catch (err) {
+    console.warn('[VisionUtils] verifyChatUsername 失败:', err)
+    return false
   }
 }
 
