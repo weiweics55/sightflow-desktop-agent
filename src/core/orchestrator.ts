@@ -211,6 +211,8 @@ export class Orchestrator {
   // ── 检测器 B：未读消息 → 打开会话 → 上传 CRM → 生成回复任务 ──
   private async checkUnread(): Promise<void> {
     if (!this.running || this.checkingUnread || this.reinitializing) return
+    // 任务执行期间跳过粗检测：避免在微信 UI 被任务占用时触发截图和像素扫描
+    if (this.scheduler.isProcessing) return
     this.checkingUnread = true
     try {
       const unread = await this.opts.device.hasUnreadMessage()
@@ -222,14 +224,22 @@ export class Orchestrator {
         await this.opts.device.activeUnreadByClick(entrance)
         await delay(600)
 
-        // 前缀闸门（点击前）：只处理备注以 A- 开头的联系人，避免点击后消除手机红点
+        // 前缀闸门（点击前）：VLM 扫描联系人列表，只处理备注以 A- 开头且有红点的联系人
         const target = await this.opts.device.findHandleableUnreadContact?.()
         if (!target) {
           this.log('skip', '无 A- 开头的未读联系人，跳过本次检测')
           return
         }
+        this.log('thinking', `找到 A- 联系人，坐标 ${target.coords}，点击进入会话`)
         await this.opts.device.clickUnreadContact(target.coords)
         await delay(500)
+
+        // 二次验证：确认打开的会话备注前缀确实是 A-（防止 VLM 误判）
+        const prefix = await this.opts.device.detectRemarkPrefix?.()
+        if (prefix !== 'A') {
+          this.log('skip', `二次验证失败：会话备注前缀为 "${prefix ?? '未识别'}"，非 A-，跳过`)
+          return
+        }
 
         const shot = await this.opts.device.screenshot()
         const ref = await this.opts.crm.uploadScreenshot(shot, 'unread_chat')
