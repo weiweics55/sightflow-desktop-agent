@@ -511,7 +511,7 @@ export class RPADevice implements DesktopDevice {
       return result
     } finally {
       // 清理：按 Escape 关闭可能残留的「添加朋友」和「申请添加朋友」弹窗
-      steps.closeDialogs()
+      await steps.closeDialogs()
     }
   }
 }
