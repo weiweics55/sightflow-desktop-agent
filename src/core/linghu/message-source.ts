@@ -11,7 +11,7 @@
 // 关联计划: 微信消息数据库读取 — 感知层优化方案
 
 import { WeChatRawMessage, WeChatContact, WeChatMsgType } from '../rpa/wechat-db'
-import { parsePrefix } from './remark'
+import { parsePrefix, RemarkPrefix } from './remark'
 
 // ── 结构化消息 ──
 
@@ -24,7 +24,7 @@ export interface ActionableMessage {
   kind: MessageKind
   text: string // 文本内容（语音/图片等为占位或空）
   remark: string | null // 联系人备注原文（前缀闸门用）
-  prefix: 'A' | 'R' | null // 从 remark 解析出的灵狐前缀
+  prefix: RemarkPrefix | null // 从 remark 解析出的灵狐前缀
   createTime: number
   voicePath?: string // 语音消息的 silk 文件路径（若可用）
 }

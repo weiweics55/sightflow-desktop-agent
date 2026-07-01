@@ -278,9 +278,9 @@ export class Orchestrator {
     if (messages.length === 0) return
 
     for (const m of messages) {
-      // 前缀闸门：R-（人工跟进中）跳过
+      // 前缀闸门：R-（人工跟进中）/ Y-（已预约到店）跳过
       if (!shouldHandleChat(m.prefix)) {
-        this.log('skip', `前缀闸门: ${m.talkerId} 备注 R-（人工跟进中），跳过`)
+        this.log('skip', `前缀闸门: ${m.talkerId} 备注 ${m.prefix}-，跳过`)
         continue
       }
 
