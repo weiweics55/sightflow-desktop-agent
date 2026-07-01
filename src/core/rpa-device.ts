@@ -16,7 +16,8 @@ import {
   clickUnreadContactAction,
   createAddFriendSteps,
   sendFriendRequestAction,
-  sendMessageToTargetAction
+  sendMessageToTargetAction,
+  humanLikeMove
 } from './rpa/input-utils'
 import {
   hasUnreadMessage as hasUnreadMessageDetect,
@@ -284,7 +285,7 @@ export class RPADevice implements DesktopDevice {
       const { getRobot, delay } = await import('./rpa/util')
       const robot = getRobot()
       if (robot) {
-        robot.moveMouse(scanResult.coords[0], scanResult.coords[1])
+        await humanLikeMove(scanResult.coords[0], scanResult.coords[1])
         await delay(150)
         robot.mouseClick('left')
         await delay(800)

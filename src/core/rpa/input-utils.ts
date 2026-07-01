@@ -58,7 +58,7 @@ export async function closeWindow(
 const isHW = () => getInputSimulator().mode === 'hardware'
 
 // 原版 whatsapp-agent-demo 的贝塞尔曲线仿人滑动
-async function humanLikeMove(
+export async function humanLikeMove(
   targetX: number,
   targetY: number,
   options: {
@@ -69,6 +69,11 @@ async function humanLikeMove(
 ): Promise<void> {
   const robot = getRobot()
   if (!robot) return
+
+  // 落点小范围随机偏移（±3px），避免每次点击都落在完全相同的像素坐标上
+  const CLICK_JITTER_PX = 3
+  targetX += (Math.random() - 0.5) * 2 * CLICK_JITTER_PX
+  targetY += (Math.random() - 0.5) * 2 * CLICK_JITTER_PX
 
   const { minSteps = 5, maxSteps = 15, baseDelay = 2 } = options
 
