@@ -108,6 +108,7 @@ export class BoxSelectDevice implements DesktopDevice {
       addFriendSearchBtn: null,
       addToContactsBtn: null,
       addFriendDialogCache: null,
+      windowCloseBtn: null,
       timestamp: Date.now(),
       appType: this.appType
     }

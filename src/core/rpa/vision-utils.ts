@@ -1102,12 +1102,12 @@ export async function detectFriendRequestDialog(
  */
 export async function verifySearchBoxInput(
   aiClient: AIClient,
-  appType: AppType,
+  _appType: AppType,
   expected: string
 ): Promise<{ matches: boolean; actual: string }> {
   try {
     const { captureWindowByTitle } = await import('./screenshot-utils')
-    const shot = await captureWindowByTitle('添加朋友', appType)
+    const shot = await captureWindowByTitle(['添加朋友'])
     const base64 = shot.success ? shot.screenshotBase64 : null
 
     let screenshotBase64 = base64
@@ -1138,7 +1138,7 @@ export async function verifySearchBoxInput(
  */
 export async function verifyDialogInputs(
   aiClient: AIClient,
-  appType: AppType,
+  _appType: AppType,
   expectedVerify?: string,
   expectedRemark?: string
 ): Promise<{ verifyOk: boolean; remarkOk: boolean }> {
@@ -1185,7 +1185,7 @@ export async function verifyDialogInputs(
  */
 export async function analyzeAddRequestResult(
   aiClient: AIClient,
-  appType: AppType
+  _appType: AppType
 ): Promise<'sent' | 'blocked' | 'rate_limited' | 'still_open' | 'error'> {
   try {
     const { captureActiveWindow } = await import('./screenshot-utils')
@@ -1264,7 +1264,7 @@ export async function detectHandleableUnreadContact(
         const username = (parsed.username ?? '').trim()
         const [cx, cy] = (parsed.coords ?? '').split(',').map(Number)
         if (!username || isNaN(cx) || isNaN(cy)) return null
-        const coords = pointToScreenCoords({ x: cx, y: cy }, windowInfo.bounds, windowInfo.scaleFactor)
+        const coords = pointToScreenCoords([cx, cy], windowInfo.bounds, windowInfo.scaleFactor)
         return { coords, username }
       } catch {
         /* fall through to point fallback */

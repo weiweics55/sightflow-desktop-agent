@@ -35,6 +35,11 @@ export interface CrmClient {
   reportTaskResult(taskId: string, status: TaskStatus, message?: string): Promise<void>
   /** 发送聊天截图请求消息分析，返回生成的回复话术（双向交互）。 */
   analyzeMessage(chatBase64: string, target?: string): Promise<MessageAnalysisResult>
+  /**
+   * 基于**文本**的消息分析（DB 感知源用）：直接喂精确消息文本，免去截图 OCR。
+   * 可选——未实现时 orchestrator 回退到截图法 analyzeMessage。
+   */
+  analyzeMessageText?(text: string, target?: string): Promise<MessageAnalysisResult>
   /** 上报结构化事件（替代把事件塞进 message）。 */
   reportEvent(event: CrmEvent, payload?: Record<string, unknown>): Promise<void>
   /** 发送 60s 运行状态心跳。 */
