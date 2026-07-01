@@ -177,6 +177,9 @@ const getWeChatInputPosition = (bounds: any, scaleFactor: number) => {
  * 1. 鼠标移动 + 单击聚焦输入框
  * 2. humanLikeType（硬件逐字 / 系统粘贴）
  * 3. Enter 发送
+ * 4. 点击输入框上方的聊天记录区域，去掉输入框的输入焦点/光标状态——
+ *    否则若对方在输入框仍处于聚焦状态时回复新消息，微信可能把该消息直接
+ *    标记为已读（无红点），导致未读检测永远扫不到，漏掉这条新消息。
  */
 export async function sendReplyByCoordsAction(
   x: number,
@@ -205,6 +208,12 @@ export async function sendReplyByCoordsAction(
     await randomDelayIn(300, 500)
 
     robot.keyTap('enter')
+    await randomDelayIn(200, 300)
+
+    // 点击输入框正上方的聊天记录区域，移除输入框的输入焦点状态
+    await humanLikeMove(x, y - 200)
+    await randomDelayIn(100, 180)
+    robot.mouseClick('left')
 
     return true
   } catch (err: any) {
