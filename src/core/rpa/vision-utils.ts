@@ -4,6 +4,9 @@
 // 用 AIClient.detectVision() 调豆包 VLM，解析返回的 bbox/point 坐标
 // 检测微信/企微布局（聊天入口、联系人列表、输入框等）
 
+import { app } from 'electron'
+import { existsSync, mkdirSync, writeFileSync } from 'fs'
+import { join } from 'path'
 import { AIClient } from '../ai-client'
 import { AppType, ScreenRect } from './types'
 import { RemarkPrefix, parsePrefix } from '../linghu/remark'
@@ -14,6 +17,19 @@ import {
   getWindowInfoByTitle,
   getActiveWindowInfo
 } from './window-utils'
+
+/** 调试用：把未读检测截图落盘，便于复盘 VLM 判断是否真的有未读标志。 */
+function saveDebugUnreadScreenshot(base64: string): void {
+  try {
+    const dir = join(app.getPath('userData'), 'debug-unread')
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    const data = base64.replace(/^data:image\/\w+;base64,/, '')
+    const file = join(dir, `unread_detect_${Date.now()}.jpg`)
+    writeFileSync(file, Buffer.from(data, 'base64'))
+  } catch (err) {
+    console.warn('[VisionUtils] 未读检测截图落盘失败:', err)
+  }
+}
 
 const IS_WINDOWS = process.platform === 'win32'
 
@@ -1236,6 +1252,8 @@ export async function detectHandleableUnreadContact(
   try {
     const screenshotResult = await captureWechatWindow(appType)
     if (!screenshotResult.success || !screenshotResult.screenshotBase64) return null
+
+    saveDebugUnreadScreenshot(screenshotResult.screenshotBase64)
 
     const windowInfo = await getWindowInfo(appType, false)
     if (!windowInfo?.bounds || !windowInfo?.scaleFactor) return null
