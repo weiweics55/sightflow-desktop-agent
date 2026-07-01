@@ -7,6 +7,7 @@
 //   reply_message  回复信息任务（对未读消息自动回复）
 
 import { AppType } from '../rpa/types'
+import { RemarkPrefix } from '../linghu/remark'
 
 export type TaskType =
   | 'add_friend'
@@ -41,8 +42,8 @@ export interface SendMessagePayload {
 
 export interface RemarkSwitchPayload {
   leadId: string
-  oldPrefix: 'A' | 'R'
-  newPrefix: 'A' | 'R'
+  oldPrefix: RemarkPrefix
+  newPrefix: RemarkPrefix
   appointmentDetail?: string // 预约详情话术（转人工时发送收尾确认消息）
 }
 

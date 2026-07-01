@@ -8,6 +8,7 @@ import { DesktopDevice } from './device'
 import { AIClient } from './ai-client'
 import { AppType } from './rpa/types'
 import { BBox } from './rpa/vision-utils'
+import { RemarkPrefix } from './linghu/remark'
 import { captureChatMainArea } from './rpa/screenshot-utils'
 import {
   sendReplyAction,
@@ -386,9 +387,9 @@ export class RPADevice implements DesktopDevice {
 
   /**
    * VLM 检测当前聊天窗口顶部备注前缀。
-   * Phase 4: 用于未读路径的前缀闸门（R-跳过，A-/null 正常处理）。
+   * Phase 4: 用于未读路径的前缀闸门（R-/Y- 跳过，A-/null 正常处理）。
    */
-  async detectRemarkPrefix(): Promise<'A' | 'R' | null> {
+  async detectRemarkPrefix(): Promise<RemarkPrefix | null> {
     if (!this.aiClient) return null
     try {
       const { detectRemarkPrefix } = await import('./rpa/vision-utils')
@@ -399,15 +400,25 @@ export class RPADevice implements DesktopDevice {
   }
 
   /**
-   * 切换备注前缀 A-→R-（预约到店转人工）。
-   * Phase 5: 进入联系人详情 → 设置备注 → A-→R- → 保存 → 校验。
+   * 切换备注前缀（默认 A-→R-，预约到店转人工；也支持反向切换）。
+   * Phase 5: 先按当前备注找到并打开目标联系人会话 → 进入详情 → 设置备注 → 保存 → 校验。
    */
-  async switchRemarkToHuman(leadId: string): Promise<{ success: boolean; error?: string }> {
+  async switchRemarkToHuman(
+    leadId: string,
+    oldPrefix: RemarkPrefix = 'A',
+    newPrefix: RemarkPrefix = 'R'
+  ): Promise<{ success: boolean; error?: string }> {
     if (!this.aiClient) return { success: false, error: 'AI 客户端未初始化' }
     try {
       const { switchRemarkToHumanAction } = await import('./rpa/input-utils')
-      const ok = await switchRemarkToHumanAction(leadId, this.aiClient)
-      return ok ? { success: true } : { success: false, error: '备注切换失败（VLM 定位/校验失败）' }
+      const ok = await switchRemarkToHumanAction(
+        leadId,
+        this.aiClient,
+        oldPrefix,
+        newPrefix,
+        this.appType
+      )
+      return ok ? { success: true } : { success: false, error: '备注切换失败（未找到目标联系人或 VLM 定位/校验失败）' }
     } catch (e: any) {
       return { success: false, error: e?.message || String(e) }
     }

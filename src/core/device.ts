@@ -11,6 +11,7 @@
 
 import { AppType } from './rpa/types'
 import { BBox } from './rpa/vision-utils'
+import { RemarkPrefix } from './linghu/remark'
 
 export interface DesktopDevice {
   // ── 配置 ──
@@ -148,15 +149,20 @@ export interface DesktopDevice {
 
   /**
    * 检测当前聊天窗口顶部备注前缀（VLM 识别）。
-   * 返回 'A'=AI跟进 / 'R'=人工跟进 / null=未识别或无前缀。
+   * 返回 'A'=AI跟进 / 'R'=人工跟进 / 'Y'=已预约到店（中间态）/ null=未识别或无前缀。
    * 仅 RPADevice 实现。
    */
-  detectRemarkPrefix?(): Promise<'A' | 'R' | null>
+  detectRemarkPrefix?(): Promise<RemarkPrefix | null>
 
   /**
-   * 切换备注前缀 A-→R-（预约到店转人工）。
-   * 进入联系人详情 → 设置备注 → 读当前 → A-→R- → 保存 → 校验。
+   * 切换备注前缀（默认 A-→R-，预约到店转人工；也支持反向切换）。
+   * 先按当前备注 "{oldPrefix}-{leadId}" 找到并打开目标联系人会话，
+   * 再进入联系人详情 → 设置备注 → 读当前 → 改为 "{newPrefix}-{leadId}" → 保存 → 校验。
    * 仅 RPADevice 实现。
    */
-  switchRemarkToHuman?(leadId: string): Promise<{ success: boolean; error?: string }>
+  switchRemarkToHuman?(
+    leadId: string,
+    oldPrefix?: RemarkPrefix,
+    newPrefix?: RemarkPrefix
+  ): Promise<{ success: boolean; error?: string }>
 }

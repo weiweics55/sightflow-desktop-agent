@@ -107,7 +107,8 @@ export class TaskExecutor {
             message: '当前设备不支持备注切换（仅 RPADevice）'
           }
         }
-        const r = await device.switchRemarkToHuman(p.leadId)
+        const newPrefix = p.newPrefix ?? 'R'
+        const r = await device.switchRemarkToHuman(p.leadId, p.oldPrefix ?? 'A', newPrefix)
         if (!r.success) {
           await this.deps.reportEvent?.('REMARK_CHANGE_FAILED', {
             leadId: p.leadId,
@@ -116,7 +117,12 @@ export class TaskExecutor {
           return { success: false, message: r.error }
         }
 
-        // 成功后依次上报三连事件
+        // 三连事件（REMARK_CHANGED_A_TO_R / APPOINTMENT_CONFIRMED / AI_HANDOVER_COMPLETE）
+        // 对应的是「预约到店转人工」业务流程，仅在切到 R- 时上报；反向切换（测试用）不涉及该业务事件。
+        if (newPrefix !== 'R') {
+          return { success: true }
+        }
+
         await this.deps.reportEvent?.('REMARK_CHANGED_A_TO_R', {
           leadId: p.leadId
         })

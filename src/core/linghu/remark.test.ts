@@ -31,10 +31,16 @@ describe('remark utils', () => {
       expect(parsePrefix('R-John')).toBe('R')
     })
 
+    it('should return Y for Y- prefix', () => {
+      expect(parsePrefix('Y-L001')).toBe('Y')
+      expect(parsePrefix('Y-John')).toBe('Y')
+    })
+
     it('should return null for non-linghu remarks', () => {
       expect(parsePrefix('普通备注')).toBe(null)
       expect(parsePrefix('')).toBe(null)
       expect(parsePrefix('a-L001')).toBe(null) // 小写不匹配
+      expect(parsePrefix('y-L001')).toBe(null) // 小写不匹配，前缀均为大写
       expect(parsePrefix('AR-xxx')).toBe(null)
     })
   })
@@ -65,6 +71,10 @@ describe('remark utils', () => {
       expect(extractLeadId('R-L001')).toBe('L001')
     })
 
+    it('should extract leadId from Y- prefix', () => {
+      expect(extractLeadId('Y-L001')).toBe('L001')
+    })
+
     it('should return null when no prefix', () => {
       expect(extractLeadId('hello')).toBe(null)
       expect(extractLeadId('')).toBe(null)
@@ -73,6 +83,7 @@ describe('remark utils', () => {
     it('should return null when prefix but empty id', () => {
       expect(extractLeadId('A-')).toBe(null)
       expect(extractLeadId('R-')).toBe(null)
+      expect(extractLeadId('Y-')).toBe(null)
     })
   })
 
@@ -87,6 +98,10 @@ describe('remark utils', () => {
 
     it('should skip R- (human mode)', () => {
       expect(shouldHandleChat('R')).toBe(false)
+    })
+
+    it('should skip Y- (booked, awaiting handover)', () => {
+      expect(shouldHandleChat('Y')).toBe(false)
     })
   })
 })

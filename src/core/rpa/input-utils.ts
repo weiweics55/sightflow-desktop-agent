@@ -3,6 +3,7 @@ import { AppType } from './types'
 import { getWindowInfo } from './window-utils'
 import { getInputAreaFromCache } from './vision-utils'
 import { AIClient } from '../ai-client'
+import { RemarkPrefix } from '../linghu/remark'
 const IS_WINDOWS = process.platform === 'win32'
 const IS_MAC = process.platform === 'darwin'
 
@@ -253,15 +254,19 @@ export async function sendReplyAction(appType: AppType, text: string): Promise<b
  *
  * @param searchBoxCoords 主界面搜索框屏幕坐标（由 detectWechatLayout 提供）
  */
-export async function sendMessageToTargetAction(
+/**
+ * 在主界面搜索框中搜索目标并回车进入首个匹配会话（仅定位，不发送消息）。
+ * 供 sendMessageToTargetAction / switchRemarkToHumanAction 共用。
+ *
+ * @param searchBoxCoords 主界面搜索框屏幕坐标（由 detectWechatLayout 提供）
+ */
+export async function openChatBySearch(
   searchBoxCoords: [number, number],
-  target: string,
-  message: string,
-  appType: AppType
+  target: string
 ): Promise<boolean> {
   const robot = getRobot()
   if (!robot) {
-    console.error('[sendMessageToTarget] RobotJS 缺失')
+    console.error('[openChatBySearch] RobotJS 缺失')
     return false
   }
 
@@ -283,13 +288,23 @@ export async function sendMessageToTargetAction(
     // 3. 回车进入首个搜索结果会话
     robot.keyTap('enter')
     await delay(1200)
-
-    // 4. 在会话输入框发送话术（沿用缓存输入框坐标 / 兜底公式）
-    return await sendReplyAction(appType, message)
+    return true
   } catch (err: any) {
-    console.error('[sendMessageToTarget] 失败:', err)
+    console.error('[openChatBySearch] 失败:', err)
     return false
   }
+}
+
+export async function sendMessageToTargetAction(
+  searchBoxCoords: [number, number],
+  target: string,
+  message: string,
+  appType: AppType
+): Promise<boolean> {
+  const opened = await openChatBySearch(searchBoxCoords, target)
+  if (!opened) return false
+  // 在会话输入框发送话术（沿用缓存输入框坐标 / 兜底公式）
+  return await sendReplyAction(appType, message)
 }
 
 export type ClickPolicy = 'single' | 'double'
@@ -766,107 +781,197 @@ export async function sendFriendRequestAction(
 }
 
 /**
- * Phase 5: 切换备注前缀 A-→R-（预约到店转人工）。
- * 流程：进入联系人详情 → 点击「设置备注和标签」→ 读当前备注 → 改 A-→R- → 保存。
+ * Phase 5: 切换备注前缀（默认 A-→R-，预约到店转人工；也支持反向切换用于测试）。
+ * 流程：先按当前备注 "{oldPrefix}-{leadId}" 找到并打开目标联系人会话
+ *      → 点击聊天窗口顶部联系人名称 → 点击右侧信息面板头像弹出资料卡
+ *      → 点击资料卡「...」→ 点击「设置备注和标签」→ 读当前备注 → 改为 "{newPrefix}-{leadId}" → 保存。
  * 复用 createAddFriendSteps 的 VLM 分步定位模式 + humanLikeType 输入。
+ *
+ * @param appType 应用类型，默认微信，用于查找搜索框布局缓存
  */
 export async function switchRemarkToHumanAction(
   leadId: string,
-  aiClient: AIClient
+  aiClient: AIClient,
+  oldPrefix: RemarkPrefix = 'A',
+  newPrefix: RemarkPrefix = 'R',
+  appType: AppType = 'wechat'
 ): Promise<boolean> {
   const robot = getRobot()
   if (!robot) return false
 
   try {
-    // Step 1: 确保在聊天窗口 → 点击联系人名称区域进入详情
-    console.log('[remarkSwitch] Step 1: 点击联系人名称进入详情...')
+    // Step 0: 先定位目标联系人（当前会话未必是目标），按当前备注搜索并打开会话
+    const searchTarget = `${oldPrefix}-${leadId}`
+    console.log('[remarkSwitch] Step 0: 定位目标联系人...', searchTarget)
+    const { detectUserInChatList, detectWechatLayout, verifyChatUsername } = await import(
+      './vision-utils'
+    )
+
+    const scanResult = await detectUserInChatList(aiClient, searchTarget)
+    if (scanResult.found && scanResult.coords) {
+      console.log('[remarkSwitch] 在聊天列表中找到目标联系人，直接点击进入会话')
+      await humanLikeMove(scanResult.coords[0], scanResult.coords[1])
+      await randomDelayIn(100, 180)
+      robot.mouseClick('left')
+      await delay(800)
+    } else {
+      console.log('[remarkSwitch] 聊天列表中未找到，改用搜索方式')
+      const layout = await detectWechatLayout(aiClient, appType)
+      if (!layout.success || !layout.searchInputBox) {
+        console.warn('[remarkSwitch] 未检测到搜索框，无法定位目标联系人')
+        return false
+      }
+      const opened = await openChatBySearch(layout.searchInputBox.coordinates, searchTarget)
+      if (!opened) {
+        console.warn('[remarkSwitch] 搜索定位目标联系人失败')
+        return false
+      }
+    }
+
+    // 校验当前打开的会话确实是目标联系人，避免修改到错误的联系人备注
+    const verified = await verifyChatUsername(aiClient, searchTarget)
+    if (!verified) {
+      console.warn('[remarkSwitch] 校验会话联系人失败，未确认为目标联系人，终止操作')
+      return false
+    }
+
+    // Step 1: 点击聊天窗口顶部的联系人名称，展开右侧信息面板
+    console.log('[remarkSwitch] Step 1: 点击聊天窗口顶部联系人名称...')
     const { captureActiveWindow } = await import('./screenshot-utils')
     const { getActiveWindowInfo } = await import('./window-utils')
+    const { parsePoint, pointToScreenCoords } = await import('./vision-utils')
 
-    // VLM 定位聊天窗口顶部的联系人名称/头像区域
+    const screenshotHeader = await captureActiveWindow()
+    if (!screenshotHeader.success || !screenshotHeader.screenshotBase64) return false
+    const winInfoHeader = await getActiveWindowInfo()
+    if (!winInfoHeader?.bounds || !winInfoHeader?.display?.scaleFactor) return false
+
+    const promptHeader =
+      '微信聊天窗口顶部，联系人名称文字所在的位置（聊天标题栏）。用 <point>x,y</point> 返回名称文字中心坐标（0-1000归一化）。'
+    const vlmHeader = await aiClient.detectVision(promptHeader, screenshotHeader.screenshotBase64)
+    const headerNamePt = parsePoint(vlmHeader)
+    if (!headerNamePt || (headerNamePt[0] === 0 && headerNamePt[1] === 0)) {
+      console.warn('[remarkSwitch] 未检测到聊天窗口顶部联系人名称')
+      return false
+    }
+    const headerCoords = pointToScreenCoords(
+      headerNamePt,
+      winInfoHeader.bounds,
+      winInfoHeader.display.scaleFactor
+    )
+    await humanLikeMove(headerCoords[0], headerCoords[1])
+    await randomDelayIn(100, 180)
+    robot.mouseClick('left')
+    await delay(1000)
+
+    // Step 2: 点击右侧信息面板中的联系人头像，弹出联系人资料卡
+    console.log('[remarkSwitch] Step 2: 点击右侧联系人头像...')
     const screenshot1 = await captureActiveWindow()
     if (!screenshot1.success || !screenshot1.screenshotBase64) return false
     const winInfo1 = await getActiveWindowInfo()
     if (!winInfo1?.bounds || !winInfo1?.display?.scaleFactor) return false
 
     const prompt1 =
-      '微信聊天窗口顶部，联系人名称/头像所在的区域。用 <point>x,y</point> 返回名称区域中心坐标（0-1000归一化）。'
+      '微信聊天窗口右侧信息面板（会话详情栏）中，顶部联系人头像的位置。用 <point>x,y</point> 返回头像中心坐标（0-1000归一化）。'
     const vlm1 = await aiClient.detectVision(prompt1, screenshot1.screenshotBase64)
-    const { parsePoint } = await import('./vision-utils')
-    const contactNamePt = parsePoint(vlm1)
-    if (!contactNamePt || (contactNamePt[0] === 0 && contactNamePt[1] === 0)) {
-      console.warn('[remarkSwitch] 未检测到联系人名称区域')
+    const avatarPt = parsePoint(vlm1)
+    if (!avatarPt || (avatarPt[0] === 0 && avatarPt[1] === 0)) {
+      console.warn('[remarkSwitch] 未检测到右侧联系人头像')
       return false
     }
-    const { pointToScreenCoords } = await import('./vision-utils')
-    const nameCoords = pointToScreenCoords(
-      contactNamePt,
+    const avatarCoords = pointToScreenCoords(
+      avatarPt,
       winInfo1.bounds,
       winInfo1.display.scaleFactor
     )
-    await humanLikeMove(nameCoords[0], nameCoords[1])
+    await humanLikeMove(avatarCoords[0], avatarCoords[1])
     await randomDelayIn(100, 180)
     robot.mouseClick('left')
-    await delay(1500)
+    await delay(1000)
 
-    // Step 2: 在详情页查找「设置备注和标签」
-    console.log('[remarkSwitch] Step 2: 查找设置备注和标签...')
+    // Step 3: 点击弹出的联系人资料卡右上角「...」更多按钮
+    console.log('[remarkSwitch] Step 3: 点击资料卡「...」更多按钮...')
     const screenshot2 = await captureActiveWindow()
     if (!screenshot2.success || !screenshot2.screenshotBase64) return false
     const winInfo2 = await getActiveWindowInfo()
     if (!winInfo2?.bounds || !winInfo2?.display?.scaleFactor) return false
 
     const prompt2 =
-      '微信联系人详情页中，「设置备注和标签」选项的位置。用 <point>x,y</point> 返回其中心坐标（0-1000归一化）。如果找不到返回 <point>0,0</point>。'
+      '弹出的联系人资料卡右上角「...」更多选项按钮的位置。用 <point>x,y</point> 返回其中心坐标（0-1000归一化）。'
     const vlm2 = await aiClient.detectVision(prompt2, screenshot2.screenshotBase64)
-    const remarkMenuPt = parsePoint(vlm2)
+    const moreBtnPt = parsePoint(vlm2)
+    if (!moreBtnPt || (moreBtnPt[0] === 0 && moreBtnPt[1] === 0)) {
+      console.warn('[remarkSwitch] 未检测到资料卡「...」按钮')
+      return false
+    }
+    const moreBtnCoords = pointToScreenCoords(
+      moreBtnPt,
+      winInfo2.bounds,
+      winInfo2.display.scaleFactor
+    )
+    await humanLikeMove(moreBtnCoords[0], moreBtnCoords[1])
+    await randomDelayIn(100, 180)
+    robot.mouseClick('left')
+    await delay(600)
+
+    // Step 4: 在弹出菜单中点击「设置备注和标签」
+    console.log('[remarkSwitch] Step 4: 查找设置备注和标签菜单项...')
+    const screenshot3 = await captureActiveWindow()
+    if (!screenshot3.success || !screenshot3.screenshotBase64) return false
+    const winInfo3 = await getActiveWindowInfo()
+    if (!winInfo3?.bounds || !winInfo3?.display?.scaleFactor) return false
+
+    const prompt3 =
+      '弹出菜单中「设置备注和标签」选项的位置。用 <point>x,y</point> 返回其中心坐标（0-1000归一化）。如果找不到返回 <point>0,0</point>。'
+    const vlm3 = await aiClient.detectVision(prompt3, screenshot3.screenshotBase64)
+    const remarkMenuPt = parsePoint(vlm3)
     if (!remarkMenuPt || (remarkMenuPt[0] === 0 && remarkMenuPt[1] === 0)) {
       console.warn('[remarkSwitch] 未找到设置备注和标签')
       return false
     }
     const menuCoords = pointToScreenCoords(
       remarkMenuPt,
-      winInfo2.bounds,
-      winInfo2.display.scaleFactor
+      winInfo3.bounds,
+      winInfo3.display.scaleFactor
     )
     await humanLikeMove(menuCoords[0], menuCoords[1])
     await randomDelayIn(100, 180)
     robot.mouseClick('left')
-    await delay(1200)
+    await delay(1000)
 
-    // Step 3: 在备注编辑界面读取当前备注 → 改 A-→R-
-    console.log('[remarkSwitch] Step 3: 读取并修改备注...')
-    const screenshot3 = await captureActiveWindow()
-    if (!screenshot3.success || !screenshot3.screenshotBase64) return false
+    // Step 5: 在「设置备注和标签」窗口读取并修改备注名
+    console.log('[remarkSwitch] Step 5: 读取并修改备注...')
+    const screenshot4 = await captureActiveWindow()
+    if (!screenshot4.success || !screenshot4.screenshotBase64) return false
 
-    const prompt3 = [
+    const prompt4 = [
       '你是一个微信桌面端分析专家。',
-      '当前是微信「备注信息」编辑界面。',
+      '当前是微信「设置备注和标签」弹窗。',
       '',
       '## 任务',
-      '1. 找到备注输入框（通常已有文字），用 <bbox>x1,y1,x2,y2</bbox> 框选它',
-      '2. 如果备注以 "A-" 开头，用 <point>x,y</point> 返回「完成」或「保存」按钮坐标',
+      '1. 找到「备注名」输入框（通常已有文字），用 <bbox>x1,y1,x2,y2</bbox> 框选它',
+      '2. 用 <point>x,y</point> 返回「完成」按钮坐标',
       '',
       '按 bbox, point 顺序输出。'
     ].join('\\n')
-    const vlm3 = await aiClient.detectVision(prompt3, screenshot3.screenshotBase64)
+    const vlm4 = await aiClient.detectVision(prompt4, screenshot4.screenshotBase64)
     const { parseBBoxes, parsePoints } = await import('./vision-utils')
-    const bboxes = parseBBoxes(vlm3)
-    const pts = parsePoints(vlm3)
+    const bboxes = parseBBoxes(vlm4)
+    const pts = parsePoints(vlm4)
     if (bboxes.length === 0) {
-      console.warn('[remarkSwitch] 未检测到备注输入框')
+      console.warn('[remarkSwitch] 未检测到备注名输入框')
       return false
     }
-    const winInfo3 = await getActiveWindowInfo()
-    if (!winInfo3?.bounds || !winInfo3?.display?.scaleFactor) return false
+    const winInfo4 = await getActiveWindowInfo()
+    if (!winInfo4?.bounds || !winInfo4?.display?.scaleFactor) return false
     const { bboxToScreenCoords } = await import('./vision-utils')
     const remarkBoxCoords = bboxToScreenCoords(
       bboxes[0],
-      winInfo3.bounds,
-      winInfo3.display.scaleFactor
+      winInfo4.bounds,
+      winInfo4.display.scaleFactor
     )
 
-    // 点击备注输入框 → 全选清空 → 输入新备注 R-{leadId}
+    // 点击备注名输入框 → 全选清空 → 输入新备注 R-{leadId}
     await humanLikeMove(remarkBoxCoords[0], remarkBoxCoords[1])
     await randomDelayIn(100, 180)
     robot.mouseClick('left')
@@ -875,19 +980,18 @@ export async function switchRemarkToHumanAction(
     await delay(80)
     robot.keyTap('backspace')
     await delay(100)
-    const newRemark = `R-${leadId}`
+    const newRemark = `${newPrefix}-${leadId}`
     await humanLikeType(newRemark)
     await delay(400)
 
-    // Step 4: 保存（点击完成/保存按钮）
+    // Step 6: 保存（点击完成按钮）
     if (pts.length > 0) {
       const savePt = pts[pts.length - 1]
       if (!(savePt[0] === 0 && savePt[1] === 0)) {
-        const { pointToScreenCoords } = await import('./vision-utils')
         const saveCoords = pointToScreenCoords(
           savePt,
-          winInfo3.bounds,
-          winInfo3.display.scaleFactor
+          winInfo4.bounds,
+          winInfo4.display.scaleFactor
         )
         await humanLikeMove(saveCoords[0], saveCoords[1])
         await randomDelayIn(100, 180)
@@ -895,16 +999,17 @@ export async function switchRemarkToHumanAction(
         await delay(1200)
       }
     } else {
-      // 没有检测到保存按钮，跳过
-      console.log('[remarkSwitch] 未检测到保存按钮')
+      // 没有检测到完成按钮，跳过
+      console.log('[remarkSwitch] 未检测到完成按钮')
     }
 
-    // Step 5: 关闭详情页回到聊天窗口
-    // 优先使用 VLM 缓存的关闭按钮坐标鼠标点击，无坐标时降级 Escape 按键
-    await closeWindow('wechat', 'escape')
+    // Step 7: 点击聊天窗口顶部联系人名称（复用 Step 1 坐标），关闭所有浮层窗口回到聊天窗口
+    await humanLikeMove(headerCoords[0], headerCoords[1])
+    await randomDelayIn(100, 180)
+    robot.mouseClick('left')
     await delay(300)
 
-    console.log('[remarkSwitch] 备注切换完成: A-→R-', leadId)
+    console.log(`[remarkSwitch] 备注切换完成: ${oldPrefix}-→${newPrefix}-`, leadId)
     return true
   } catch (e: any) {
     console.error('[remarkSwitch] 切换异常:', e?.message || e)

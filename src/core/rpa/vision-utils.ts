@@ -6,6 +6,7 @@
 
 import { AIClient } from '../ai-client'
 import { AppType, ScreenRect } from './types'
+import { RemarkPrefix } from '../linghu/remark'
 import { captureWechatWindow, captureWindowByTitle, captureActiveWindow } from './screenshot-utils'
 import {
   getWindowInfo,
@@ -1315,11 +1316,11 @@ export async function verifyChatUsername(
   }
 }
 
-// ── 检测聊天窗口备注前缀（A-/R-）──
+// ── 检测聊天窗口备注前缀（A-/R-/Y-，均为大写）──
 
 export async function detectRemarkPrefix(
   aiClient: AIClient
-): Promise<'A' | 'R' | null> {
+): Promise<RemarkPrefix | null> {
   try {
     const { captureActiveWindow } = await import('./screenshot-utils')
     const screenshotResult = await captureActiveWindow()
@@ -1335,9 +1336,10 @@ export async function detectRemarkPrefix(
       '查看聊天窗口顶部的联系人名称/备注区域。',
       '如果名称以 "A-" 开头，输出 "A"；',
       '如果名称以 "R-" 开头，输出 "R"；',
+      '如果名称以 "Y-" 开头，输出 "Y"；',
       '否则输出 "null"。',
       '',
-      '只输出 A、R 或 null，不要输出其他内容。'
+      '只输出 A、R、Y 或 null，不要输出其他内容。'
     ].join('\\n')
 
     const vlmResult = await aiClient.detectVision(prompt, screenshotResult.screenshotBase64)
@@ -1345,7 +1347,8 @@ export async function detectRemarkPrefix(
     const trimmed = vlmResult.trim().toUpperCase()
     if (trimmed === 'A') return 'A'
     if (trimmed === 'R') return 'R'
-    console.log('[VisionUtils] detectRemarkPrefix 未匹配 A/R，返回 null')
+    if (trimmed === 'Y') return 'Y'
+    console.log('[VisionUtils] detectRemarkPrefix 未匹配 A/R/Y，返回 null')
     return null
   } catch (err) {
     console.warn('[VisionUtils] detectRemarkPrefix 失败:', err)

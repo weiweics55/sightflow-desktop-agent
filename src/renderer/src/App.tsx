@@ -40,14 +40,21 @@ const OPERATION_MODE_LABELS: Record<OperationMode, string> = {
   auto: '自动模式'
 }
 
-type TaskType = 'add_friend' | 'send_message' | 'reply_message'
+type TaskType = 'add_friend' | 'send_message' | 'reply_message' | 'remark_switch'
 type TaskStatus = 'pending' | 'executing' | 'retrying' | 'completed' | 'failed'
+type RemarkPrefix = 'A' | 'R' | 'Y'
 
 interface TaskItemView {
   id: string
   type: TaskType
   status: TaskStatus
-  payload: { target?: string; message?: string }
+  payload: {
+    target?: string
+    message?: string
+    leadId?: string
+    oldPrefix?: RemarkPrefix
+    newPrefix?: RemarkPrefix
+  }
   lastError?: string
   createdAt: number
 }
@@ -55,7 +62,8 @@ interface TaskItemView {
 const TASK_TYPE_LABELS: Record<TaskType, string> = {
   add_friend: '加好友',
   send_message: '主动咨询',
-  reply_message: '回复消息'
+  reply_message: '回复消息',
+  remark_switch: '切换备注'
 }
 
 const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
@@ -634,11 +642,15 @@ function SettingsSheet({
 
   // 手动任务
   const [tasks, setTasks] = useState<TaskItemView[]>([])
-  const [taskType, setTaskType] = useState<'add_friend' | 'send_message'>('add_friend')
+  const [taskType, setTaskType] = useState<TaskType>('add_friend')
   const [target, setTarget] = useState('')
   const [taskMessage, setTaskMessage] = useState('')
   const [remark, setRemark] = useState('')
   const [verifyMessage, setVerifyMessage] = useState('')
+  const [leadId, setLeadId] = useState('')
+  const [oldPrefix, setOldPrefix] = useState<RemarkPrefix>('A')
+  const [newPrefix, setNewPrefix] = useState<RemarkPrefix>('R')
+  const [appointmentDetail, setAppointmentDetail] = useState('')
   const [enqueuing, setEnqueuing] = useState(false)
 
   useEffect(() => {
@@ -666,7 +678,14 @@ function SettingsSheet({
   }, [reloadTasks])
 
   const handleEnqueue = useCallback(async () => {
-    if (!target.trim()) return
+    if (taskType === 'remark_switch') {
+      if (!leadId.trim()) {
+        showToast('切换备注需填写线索 ID', 'error')
+        return
+      }
+    } else if (!target.trim()) {
+      return
+    }
     if (taskType === 'send_message' && !taskMessage.trim()) {
       showToast('主动咨询需填写消息内容', 'error')
       return
@@ -680,7 +699,14 @@ function SettingsSheet({
               remark: remark.trim() || undefined,
               verifyMessage: verifyMessage.trim() || undefined
             }
-          : { target: target.trim(), message: taskMessage.trim() }
+          : taskType === 'remark_switch'
+            ? {
+                leadId: leadId.trim(),
+                oldPrefix,
+                newPrefix,
+                appointmentDetail: appointmentDetail.trim() || undefined
+              }
+            : { target: target.trim(), message: taskMessage.trim() }
       const r = (await window.electron?.invoke('task:enqueue', { type: taskType, payload })) as
         | { success: boolean; error?: string }
         | undefined
@@ -690,6 +716,8 @@ function SettingsSheet({
         setTaskMessage('')
         setRemark('')
         setVerifyMessage('')
+        setLeadId('')
+        setAppointmentDetail('')
         void reloadTasks()
       } else {
         showToast(r?.error || '入队失败', 'error')
@@ -697,7 +725,18 @@ function SettingsSheet({
     } finally {
       setEnqueuing(false)
     }
-  }, [taskType, target, taskMessage, remark, verifyMessage, reloadTasks])
+  }, [
+    taskType,
+    target,
+    taskMessage,
+    remark,
+    verifyMessage,
+    leadId,
+    oldPrefix,
+    newPrefix,
+    appointmentDetail,
+    reloadTasks
+  ])
 
   const handleRetry = useCallback(
     async (id: string) => {
@@ -724,26 +763,29 @@ function SettingsSheet({
 
         <div className="lh-field">
           <div className="lh-field-title">手动任务</div>
-          <div className="lh-field-hint">手动添加好友或主动咨询，加入任务队列执行</div>
+          <div className="lh-field-hint">手动添加好友、主动咨询或切换备注，加入任务队列执行（用于测试）</div>
           <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
             <select
               className="lh-input"
               style={{ flex: '0 0 110px' }}
               value={taskType}
-              onChange={(e) => setTaskType(e.target.value as 'add_friend' | 'send_message')}
+              onChange={(e) => setTaskType(e.target.value as TaskType)}
               disabled={enqueuing}
             >
               <option value="add_friend">加好友</option>
               <option value="send_message">主动咨询</option>
+              <option value="remark_switch">切换备注</option>
             </select>
-            <input
-              className="lh-input"
-              style={{ flex: 1 }}
-              value={target}
-              onChange={(e) => setTarget(e.target.value)}
-              placeholder="目标（微信号/手机号/备注名）"
-              disabled={enqueuing}
-            />
+            {taskType !== 'remark_switch' && (
+              <input
+                className="lh-input"
+                style={{ flex: 1 }}
+                value={target}
+                onChange={(e) => setTarget(e.target.value)}
+                placeholder="目标（微信号/手机号/备注名）"
+                disabled={enqueuing}
+              />
+            )}
           </div>
           {taskType === 'add_friend' && (
             <>
@@ -775,11 +817,55 @@ function SettingsSheet({
               disabled={enqueuing}
             />
           )}
+          {taskType === 'remark_switch' && (
+            <>
+              <input
+                className="lh-input"
+                style={{ marginBottom: 8 }}
+                value={leadId}
+                onChange={(e) => setLeadId(e.target.value)}
+                placeholder="线索 ID（如 L001）"
+                disabled={enqueuing}
+              />
+              <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+                <select
+                  className="lh-input"
+                  style={{ flex: 1 }}
+                  value={oldPrefix}
+                  onChange={(e) => setOldPrefix(e.target.value as RemarkPrefix)}
+                  disabled={enqueuing}
+                >
+                  <option value="A">当前前缀 A-（AI跟进）</option>
+                  <option value="Y">当前前缀 Y-（已预约到店）</option>
+                  <option value="R">当前前缀 R-（人工跟进）</option>
+                </select>
+                <select
+                  className="lh-input"
+                  style={{ flex: 1 }}
+                  value={newPrefix}
+                  onChange={(e) => setNewPrefix(e.target.value as RemarkPrefix)}
+                  disabled={enqueuing}
+                >
+                  <option value="R">切换为 R-（人工跟进）</option>
+                  <option value="Y">切换为 Y-（已预约到店）</option>
+                  <option value="A">切换为 A-（AI跟进）</option>
+                </select>
+              </div>
+              <input
+                className="lh-input"
+                style={{ marginBottom: 8 }}
+                value={appointmentDetail}
+                onChange={(e) => setAppointmentDetail(e.target.value)}
+                placeholder="预约详情话术（可选，切换成功后发送）"
+                disabled={enqueuing}
+              />
+            </>
+          )}
           <button
             className="lh-btn lh-btn-primary"
             style={{ width: '100%' }}
             onClick={handleEnqueue}
-            disabled={!target.trim() || enqueuing}
+            disabled={(taskType === 'remark_switch' ? !leadId.trim() : !target.trim()) || enqueuing}
           >
             {enqueuing ? '入队中...' : '加入任务队列'}
           </button>
@@ -801,7 +887,11 @@ function SettingsSheet({
                       whiteSpace: 'nowrap'
                     }}
                   >
-                    {task.payload?.target || task.payload?.message || '—'}
+                    {task.payload?.target ||
+                      task.payload?.message ||
+                      (task.payload?.leadId
+                        ? `${task.payload.oldPrefix ?? 'A'}→${task.payload.newPrefix ?? 'R'} ${task.payload.leadId}`
+                        : '—')}
                   </span>
                   <span style={{ color: TASK_STATUS_COLORS[task.status] }}>
                     {TASK_STATUS_LABELS[task.status]}
