@@ -73,6 +73,11 @@ export class Orchestrator {
   private readonly heartbeat: HeartbeatService
   /** DB 感知源（sidecar）；null 表示降级走 VLM 视觉感知。 */
   private dbSource: MessageSource | null = null
+  /** VLM 兜底路径去重冷却：username → 上次处理完成的时间戳。
+   * 自己发送回复会让联系人列表变化，可能被下一轮 VLM 扫描误判成"仍未读"，
+   * 短时间内跳过同一联系人的重复触发，避免死循环/重复处理。 */
+  private readonly recentlyHandledUnread = new Map<string, number>()
+  private static readonly UNREAD_HANDLED_COOLDOWN_MS = 15000
 
   constructor(private readonly opts: OrchestratorOptions) {
     const executor = new TaskExecutor({
@@ -349,6 +354,15 @@ export class Orchestrator {
       return
     }
     const label = target.username || `(${target.coords[0]}, ${target.coords[1]})`
+
+    // 冷却闸门：刚处理过的联系人短时间内跳过，防止自己回复导致的列表变化
+    // 被下一轮 VLM 扫描误判成"仍未读"，造成死循环重复点击/处理。
+    const lastHandledAt = this.recentlyHandledUnread.get(target.username)
+    if (lastHandledAt !== undefined && Date.now() - lastHandledAt < Orchestrator.UNREAD_HANDLED_COOLDOWN_MS) {
+      this.log('skip', `联系人 "${label}" 刚处理过（冷却中），跳过重复触发`)
+      return
+    }
+
     this.log('thinking', `找到 A- 未读联系人 "${label}"，点击进入会话`)
 
     await this.mutex.runExclusive(async () => {
@@ -364,6 +378,7 @@ export class Orchestrator {
           return
         }
         this.log('thinking', `用户名核对通过: ${target.username}`)
+        this.recentlyHandledUnread.set(target.username, Date.now())
       }
 
       // Step 5: 上传截图 + CRM 分析 + 生成回复任务
