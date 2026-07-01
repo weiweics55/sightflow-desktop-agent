@@ -10,6 +10,7 @@ const IS_MAC = process.platform === 'darwin'
 import { delay, randomDelayIn, getRobot } from './util'
 import { getInputSimulator } from './input-simulator'
 import { getCloseButtonCoords } from './vision-utils'
+import { getGhostCursor } from './ghost-cursor'
 
 // ── 窗口关闭工具：优先用缓存关闭按钮坐标鼠标点击，无坐标时降级按键 ──
 
@@ -34,7 +35,7 @@ export async function closeWindow(
     console.log('[closeWindow] 使用缓存关闭按钮坐标:', closeCoords)
     await humanLikeMove(closeCoords[0], closeCoords[1])
     await randomDelayIn(80, 150)
-    robot.mouseClick('left')
+    await humanLikeClick()
     await delay(300)
     return
   }
@@ -57,110 +58,25 @@ export async function closeWindow(
 /** 当前是否为硬件 USB 模式（由硬件 DLL 控制输入节奏，不添加软件层文字输入延迟） */
 const isHW = () => getInputSimulator().mode === 'hardware'
 
-// 原版 whatsapp-agent-demo 的贝塞尔曲线仿人滑动
-export async function humanLikeMove(
-  targetX: number,
-  targetY: number,
-  options: {
-    minSteps?: number
-    maxSteps?: number
-    baseDelay?: number
-  } = {}
-): Promise<void> {
-  const robot = getRobot()
-  if (!robot) return
-
-  // 落点小范围随机偏移（±3px），避免每次点击都落在完全相同的像素坐标上
+/**
+ * 拟人化鼠标移动：落点先加 ±3px 随机偏移（避免每次都精确落在同一像素），
+ * 再交给 GhostCursor 处理——硬件 USB 模式下直接由盒子固件负责轨迹/时序/
+ * 抖动（软件层不重复叠加），系统模式下走自适应贝塞尔曲线模拟真人移动
+ * （偏移量随距离比例变化、ease-in-out 节奏、长距离概率性过冲修正）。
+ */
+export async function humanLikeMove(targetX: number, targetY: number): Promise<void> {
   const CLICK_JITTER_PX = 3
-  targetX += (Math.random() - 0.5) * 2 * CLICK_JITTER_PX
-  targetY += (Math.random() - 0.5) * 2 * CLICK_JITTER_PX
-
-  const { minSteps = 5, maxSteps = 15, baseDelay = 2 } = options
-
-  const startPos = robot.getMousePos()
-  const dx = targetX - startPos.x
-  const dy = targetY - startPos.y
-  const distance = Math.sqrt(dx * dx + dy * dy)
-
-  if (distance < 1) {
-    robot.moveMouse(Math.round(targetX), Math.round(targetY))
-    return
-  }
-
-  // 根据距离决定步数
-  const steps = Math.min(
-    maxSteps,
-    Math.max(minSteps, Math.floor(distance / 40) + Math.floor(Math.random() * 3))
-  )
-
-  // 生成贝塞尔曲线控制点 (Cubic Bezier)
-  const ctrl1X = startPos.x + dx * Math.random() * 0.5 + (Math.random() - 0.5) * distance * 0.2
-  const ctrl1Y = startPos.y + dy * Math.random() * 0.5 + (Math.random() - 0.5) * distance * 0.2
-  const ctrl2X =
-    startPos.x + dx * (0.5 + Math.random() * 0.5) + (Math.random() - 0.5) * distance * 0.2
-  const ctrl2Y =
-    startPos.y + dy * (0.5 + Math.random() * 0.5) + (Math.random() - 0.5) * distance * 0.2
-
-  for (let i = 1; i <= steps; i++) {
-    const t = i / steps
-
-    // 匀速转非线性 (Ease Out)
-    const easeT = t * (2 - t)
-
-    const mt = 1 - easeT
-    const mt2 = mt * mt
-    const mt3 = mt2 * mt
-    const easeT2 = easeT * easeT
-    const easeT3 = easeT2 * easeT
-
-    // 贝塞尔曲线公式计算
-    const x =
-      mt3 * startPos.x + 3 * mt2 * easeT * ctrl1X + 3 * mt * easeT2 * ctrl2X + easeT3 * targetX
-    const y =
-      mt3 * startPos.y + 3 * mt2 * easeT * ctrl1Y + 3 * mt * easeT2 * ctrl2Y + easeT3 * targetY
-
-    // 加入随机细微抖动 (±1像素)
-    const jitterX = i === steps ? 0 : (Math.random() - 0.5) * 2
-    const jitterY = i === steps ? 0 : (Math.random() - 0.5) * 2
-
-    robot.moveMouse(Math.round(x + jitterX), Math.round(y + jitterY))
-
-    // 变频延迟，模拟人类微停顿
-    let stepDelay = baseDelay + Math.random() * 2
-    if (i > steps * 0.8) stepDelay += 2
-
-    await delay(stepDelay)
-  }
+  const jx = targetX + (Math.random() - 0.5) * 2 * CLICK_JITTER_PX
+  const jy = targetY + (Math.random() - 0.5) * 2 * CLICK_JITTER_PX
+  await getGhostCursor().move(jx, jy)
 }
 
 /**
- * 仿人化的鼠标点击函数
- * 将点击分解为按下和抬起，并加入随机物理按压延迟
+ * 拟人化鼠标点击：硬件 USB 模式下走盒子固件点击，系统模式下走 RobotJS。
  * @param button 鼠标按键，默认 'left'
  */
 export async function humanLikeClick(button: 'left' | 'right' = 'left'): Promise<void> {
-  const robot = getRobot()
-  if (!robot) return
-
-  try {
-    // 模拟按下
-    robot.mouseToggle('down', button)
-
-    // 模拟物理按压耗时 (50ms - 150ms)
-    const pressDuration = 120 + Math.random() * 100
-    await delay(Math.round(pressDuration))
-
-    // 模拟抬起
-    robot.mouseToggle('up', button)
-
-    // 点击后的随机微小停顿，模拟人类反应
-    const afterClickDelay = 50 + Math.random() * 100
-    await delay(Math.round(afterClickDelay))
-  } catch (error) {
-    console.error('【拟人化点击】执行失败:', error)
-    // 降级处理：如果异常，确保至少尝试点击
-    robot.mouseClick(button)
-  }
+  await getGhostCursor().click(button)
 }
 
 const getWeChatInputPosition = (bounds: any, scaleFactor: number) => {
@@ -201,7 +117,7 @@ export async function sendReplyByCoordsAction(
     await humanLikeMove(x, y)
     await randomDelayIn(100, 200)
 
-    robot.mouseClick('left')
+    await humanLikeClick()
     await randomDelayIn(200, 300)
 
     // 全选清空后再输入（确保覆盖旧内容）
@@ -218,7 +134,7 @@ export async function sendReplyByCoordsAction(
     // 点击输入框正上方的聊天记录区域，移除输入框的输入焦点状态
     await humanLikeMove(x, y - 200)
     await randomDelayIn(100, 180)
-    robot.mouseClick('left')
+    await humanLikeClick()
 
     return true
   } catch (err: any) {
@@ -288,7 +204,7 @@ export async function openChatBySearch(
     // 1. 点击搜索框聚焦
     await humanLikeMove(searchBoxCoords[0], searchBoxCoords[1])
     await randomDelayIn(100, 180)
-    robot.mouseClick('left')
+    await humanLikeClick()
     await randomDelayIn(200, 300)
 
     // 2. 全选清空后输入目标用户唯一 ID
@@ -365,11 +281,11 @@ export async function activeUnreadByClickAction(
   await randomDelayIn(150, 250)
 
   // 根据 policy 执行单击或双击
-  robot.mouseClick('left')
+  await humanLikeClick()
   if (!isSingleClick) {
     // 双击：第二次点击，间隔 80-120ms
     await randomDelayIn(80, 120)
-    robot.mouseClick('left')
+    await humanLikeClick()
   }
 }
 
@@ -395,7 +311,7 @@ export async function clickUnreadContactAction(coordinates: [number, number]): P
   await randomDelayIn(150, 250)
 
   // 点击左键
-  robot.mouseClick('left')
+  await humanLikeClick()
   console.log('[clickUnreadContact] 点击完成')
   await randomDelayIn(150, 250)
 }
@@ -590,7 +506,7 @@ export function createAddFriendSteps(): AddFriendSteps {
       console.log('[addFriend] Step 1: 点击 + 按钮', plusCoords)
       await humanLikeMove(plusCoords[0], plusCoords[1])
       await randomDelayIn(100, 180)
-      robot.mouseClick('left')
+      await humanLikeClick()
       await delay(500)
     },
     async clickMenuItem(menuCoords: [number, number]): Promise<void> {
@@ -598,7 +514,7 @@ export function createAddFriendSteps(): AddFriendSteps {
       console.log('[addFriend] Step 2: 点击添加朋友菜单项', menuCoords)
       await humanLikeMove(menuCoords[0], menuCoords[1])
       await randomDelayIn(100, 180)
-      robot.mouseClick('left')
+      await humanLikeClick()
       await delay(800)
     },
     async clickSearchBox(searchCoords: [number, number]): Promise<void> {
@@ -606,7 +522,7 @@ export function createAddFriendSteps(): AddFriendSteps {
       console.log('[addFriend] Step 3: 点击搜索输入框', searchCoords)
       await humanLikeMove(searchCoords[0], searchCoords[1])
       await randomDelayIn(100, 180)
-      robot.mouseClick('left')
+      await humanLikeClick()
       await delay(300)
     },
     async typeSearchQuery(query: string): Promise<void> {
@@ -657,7 +573,7 @@ export async function sendFriendRequestAction(
     console.log('[addFriend] Step 6: GhostCursor 点击添加到通讯录按钮', addBtnCoords)
     await humanLikeMove(addBtnCoords[0], addBtnCoords[1])
     await randomDelayIn(100, 200)
-    robot.mouseClick('left')
+    await humanLikeClick()
   } else {
     console.log('[addFriend] Step 6: 无添加按钮坐标，跳过')
     return { result: 'error' }
@@ -696,7 +612,7 @@ export async function sendFriendRequestAction(
       console.log('[addFriend] Step 7: 点击验证消息输入框', verifyCoords)
       await humanLikeMove(verifyCoords[0], verifyCoords[1])
       await randomDelayIn(100, 180)
-      robot.mouseClick('left')
+      await humanLikeClick()
       if (!isHW()) await delay(300)
     }
     console.log('[addFriend] 填写验证消息:', verifyMessage)
@@ -714,7 +630,7 @@ export async function sendFriendRequestAction(
       console.log('[addFriend] Step 8: 点击备注输入框', remarkCoords)
       await humanLikeMove(remarkCoords[0], remarkCoords[1])
       await randomDelayIn(100, 180)
-      robot.mouseClick('left')
+      await humanLikeClick()
       await delay(300)
     } else {
       robot.keyTap('tab')
@@ -739,7 +655,7 @@ export async function sendFriendRequestAction(
         if (verifyCoords) {
           await humanLikeMove(verifyCoords[0], verifyCoords[1])
           await randomDelayIn(100, 180)
-          robot.mouseClick('left')
+          await humanLikeClick()
         }
         robot.keyTap('a', ['control'])
         if (!isHW()) await delay(80)
@@ -753,7 +669,7 @@ export async function sendFriendRequestAction(
         if (remarkCoords) {
           await humanLikeMove(remarkCoords[0], remarkCoords[1])
           await randomDelayIn(100, 180)
-          robot.mouseClick('left')
+          await humanLikeClick()
         }
         robot.keyTap('a', ['control'])
         if (!isHW()) await delay(80)
@@ -772,7 +688,7 @@ export async function sendFriendRequestAction(
     console.log('[addFriend] Step 9: 点击确定按钮', sendBtnCoords)
     await humanLikeMove(sendBtnCoords[0], sendBtnCoords[1])
     await randomDelayIn(100, 180)
-    robot.mouseClick('left')
+    await humanLikeClick()
   }
   await delay(800)
 
@@ -826,7 +742,7 @@ export async function switchRemarkToHumanAction(
       console.log('[remarkSwitch] 在聊天列表中找到目标联系人，直接点击进入会话')
       await humanLikeMove(scanResult.coords[0], scanResult.coords[1])
       await randomDelayIn(100, 180)
-      robot.mouseClick('left')
+      await humanLikeClick()
       await delay(800)
     } else {
       console.log('[remarkSwitch] 聊天列表中未找到，改用搜索方式')
@@ -875,7 +791,7 @@ export async function switchRemarkToHumanAction(
     )
     await humanLikeMove(headerCoords[0], headerCoords[1])
     await randomDelayIn(100, 180)
-    robot.mouseClick('left')
+    await humanLikeClick()
     await delay(1000)
 
     // Step 2: 点击右侧信息面板中的联系人头像，弹出联系人资料卡
@@ -900,7 +816,7 @@ export async function switchRemarkToHumanAction(
     )
     await humanLikeMove(avatarCoords[0], avatarCoords[1])
     await randomDelayIn(100, 180)
-    robot.mouseClick('left')
+    await humanLikeClick()
     await delay(1000)
 
     // Step 3: 点击弹出的联系人资料卡右上角「...」更多按钮
@@ -925,7 +841,7 @@ export async function switchRemarkToHumanAction(
     )
     await humanLikeMove(moreBtnCoords[0], moreBtnCoords[1])
     await randomDelayIn(100, 180)
-    robot.mouseClick('left')
+    await humanLikeClick()
     await delay(600)
 
     // Step 4: 在弹出菜单中点击「设置备注和标签」
@@ -950,7 +866,7 @@ export async function switchRemarkToHumanAction(
     )
     await humanLikeMove(menuCoords[0], menuCoords[1])
     await randomDelayIn(100, 180)
-    robot.mouseClick('left')
+    await humanLikeClick()
     await delay(1000)
 
     // Step 5: 在「设置备注和标签」窗口读取并修改备注名
@@ -988,7 +904,7 @@ export async function switchRemarkToHumanAction(
     // 点击备注名输入框 → 全选清空 → 输入新备注 R-{leadId}
     await humanLikeMove(remarkBoxCoords[0], remarkBoxCoords[1])
     await randomDelayIn(100, 180)
-    robot.mouseClick('left')
+    await humanLikeClick()
     await delay(300)
     robot.keyTap('a', ['control'])
     await delay(80)
@@ -1009,7 +925,7 @@ export async function switchRemarkToHumanAction(
         )
         await humanLikeMove(saveCoords[0], saveCoords[1])
         await randomDelayIn(100, 180)
-        robot.mouseClick('left')
+        await humanLikeClick()
         await delay(1200)
       }
     } else {
@@ -1020,7 +936,7 @@ export async function switchRemarkToHumanAction(
     // Step 7: 点击聊天窗口顶部联系人名称（复用 Step 1 坐标），关闭所有浮层窗口回到聊天窗口
     await humanLikeMove(headerCoords[0], headerCoords[1])
     await randomDelayIn(100, 180)
-    robot.mouseClick('left')
+    await humanLikeClick()
     await delay(300)
 
     console.log(`[remarkSwitch] 备注切换完成: ${oldPrefix}-→${newPrefix}-`, leadId)

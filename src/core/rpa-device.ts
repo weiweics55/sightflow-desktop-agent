@@ -17,7 +17,8 @@ import {
   createAddFriendSteps,
   sendFriendRequestAction,
   sendMessageToTargetAction,
-  humanLikeMove
+  humanLikeMove,
+  humanLikeClick
 } from './rpa/input-utils'
 import {
   hasUnreadMessage as hasUnreadMessageDetect,
@@ -287,7 +288,7 @@ export class RPADevice implements DesktopDevice {
       if (robot) {
         await humanLikeMove(scanResult.coords[0], scanResult.coords[1])
         await delay(150)
-        robot.mouseClick('left')
+        await humanLikeClick()
         await delay(800)
         // 在会话输入框发送话术
         const { sendReplyAction } = await import('./rpa/input-utils')
