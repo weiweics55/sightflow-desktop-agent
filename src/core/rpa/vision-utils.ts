@@ -6,7 +6,7 @@
 
 import { AIClient } from '../ai-client'
 import { AppType, ScreenRect } from './types'
-import { RemarkPrefix } from '../linghu/remark'
+import { RemarkPrefix, parsePrefix } from '../linghu/remark'
 import { captureWechatWindow, captureWindowByTitle, captureActiveWindow } from './screenshot-utils'
 import {
   getWindowInfo,
@@ -1224,6 +1224,10 @@ export async function analyzeAddRequestResult(
  * 在联系人列表中找到第一个有未读消息且备注以 A- 开头的联系人。
  * 返回屏幕绝对坐标 + 完整用户名，用于后续点击和用户名核对。
  * 未读标志包括：红点、数字角标、名称加粗、消息预览加粗等任一形式。
+ *
+ * A- 前缀由 prompt 文字约束 VLM 遵守，但 VLM 可能幻觉/忽略指令（如把群聊
+ * 名当成匹配项返回），因此这里额外做代码层强制校验（parsePrefix === 'A'），
+ * 不满足则视为未找到，不再信任 VLM 的裸输出。
  */
 export async function detectHandleableUnreadContact(
   aiClient: AIClient,
@@ -1259,24 +1263,24 @@ export async function detectHandleableUnreadContact(
 
     // 解析 JSON 格式响应
     const jsonMatch = vlmResult.match(/\{[\s\S]*"username"[\s\S]*"coords"[\s\S]*\}/)
-    if (jsonMatch) {
-      try {
-        const parsed = JSON.parse(jsonMatch[0]) as { username: string; coords: string }
-        const username = (parsed.username ?? '').trim()
-        const [cx, cy] = (parsed.coords ?? '').split(',').map(Number)
-        if (!username || isNaN(cx) || isNaN(cy)) return null
-        const coords = pointToScreenCoords([cx, cy], windowInfo.bounds, windowInfo.scaleFactor)
-        return { coords, username }
-      } catch {
-        /* fall through to point fallback */
-      }
+    if (!jsonMatch) {
+      console.warn('[VisionUtils] detectHandleableUnreadContact 未返回 JSON 格式，视为未找到')
+      return null
     }
 
-    // 降级：兼容旧 <point> 格式（无用户名）
-    const point = parsePoint(vlmResult)
-    if (!point) return null
-    const coords = pointToScreenCoords(point, windowInfo.bounds, windowInfo.scaleFactor)
-    return { coords, username: '' }
+    const parsed = JSON.parse(jsonMatch[0]) as { username: string; coords: string }
+    const username = (parsed.username ?? '').trim()
+    const [cx, cy] = (parsed.coords ?? '').split(',').map(Number)
+    if (!username || isNaN(cx) || isNaN(cy)) return null
+
+    // 代码层强制校验 A- 前缀，防止 VLM 幻觉/忽略指令（如把群聊名当成匹配项返回）
+    if (parsePrefix(username) !== 'A') {
+      console.warn('[VisionUtils] detectHandleableUnreadContact 返回的联系人不含 A- 前缀，拒绝:', username)
+      return null
+    }
+
+    const coords = pointToScreenCoords([cx, cy], windowInfo.bounds, windowInfo.scaleFactor)
+    return { coords, username }
   } catch (error) {
     console.error('[VisionUtils] detectHandleableUnreadContact 失败:', error)
     return null
