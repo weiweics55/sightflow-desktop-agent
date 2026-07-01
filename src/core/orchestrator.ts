@@ -75,9 +75,20 @@ export class Orchestrator {
   private dbSource: MessageSource | null = null
   /** VLM 兜底路径去重冷却：username → 上次处理完成的时间戳。
    * 自己发送回复会让联系人列表变化，可能被下一轮 VLM 扫描误判成"仍未读"，
-   * 短时间内跳过同一联系人的重复触发，避免死循环/重复处理。 */
+   * 短时间内跳过同一联系人的重复触发，避免死循环/重复处理。
+   *
+   * 冷却时长不能是拍脑袋的固定值：从"核对通过"到"回复真正发出、联系人列表
+   * 因此变化"之间，还要经过 CRM 截图分析、任务排队(≤2s)、回复延迟
+   * (replyDelaySec，用户可配)、打字模拟、发送等步骤——每一步 VLM/CRM 调用
+   * 实测都可能有 2-7s 波动，叠加起来很容易超过一个固定的短冷却窗口，导致
+   * 冷却提前失效、误判复现。这里按「已配置的回复延迟 + 兜底缓冲」动态计算。 */
   private readonly recentlyHandledUnread = new Map<string, number>()
-  private static readonly UNREAD_HANDLED_COOLDOWN_MS = 15000
+  private static readonly UNREAD_HANDLED_COOLDOWN_BUFFER_MS = 30000
+
+  private getUnreadHandledCooldownMs(): number {
+    const replyDelaySec = this.opts.getAutomation?.().replyDelaySec ?? 3
+    return replyDelaySec * 1000 + Orchestrator.UNREAD_HANDLED_COOLDOWN_BUFFER_MS
+  }
 
   constructor(private readonly opts: OrchestratorOptions) {
     const executor = new TaskExecutor({
@@ -358,8 +369,12 @@ export class Orchestrator {
     // 冷却闸门：刚处理过的联系人短时间内跳过，防止自己回复导致的列表变化
     // 被下一轮 VLM 扫描误判成"仍未读"，造成死循环重复点击/处理。
     const lastHandledAt = this.recentlyHandledUnread.get(target.username)
-    if (lastHandledAt !== undefined && Date.now() - lastHandledAt < Orchestrator.UNREAD_HANDLED_COOLDOWN_MS) {
-      this.log('skip', `联系人 "${label}" 刚处理过（冷却中），跳过重复触发`)
+    const cooldownMs = this.getUnreadHandledCooldownMs()
+    if (lastHandledAt !== undefined && Date.now() - lastHandledAt < cooldownMs) {
+      this.log(
+        'skip',
+        `联系人 "${label}" 刚处理过（冷却中，剩余 ${Math.ceil((cooldownMs - (Date.now() - lastHandledAt)) / 1000)}s），跳过重复触发`
+      )
       return
     }
 
