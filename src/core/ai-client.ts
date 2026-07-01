@@ -42,6 +42,19 @@ const REPLY_SYSTEM_PROMPT = `你是一个微信自动回复助手。你会收到
 4. 如果无法判断是否需要回复，输出 [SKIP]
 5. 回复要自然、口语化，像真人对话`
 
+// DB 感知源：已拿到对方消息的精确文本（发送者已确定、已过滤自己发的），
+// 故无需"防自我循环/读截图"，只需就文本生成回复。
+const REPLY_TEXT_SYSTEM_PROMPT = `你是一个微信自动回复助手。你会收到对方发来的一条消息文本。
+
+## 你的任务
+针对这条消息，生成合适的回复。
+
+## 规则
+1. 只输出回复文字，不要解释、不要添加多余内容
+2. 如果该消息是系统通知、红包、转账等无需回复的内容，输出 [SKIP]
+3. 如果无法判断是否需要回复，输出 [SKIP]
+4. 回复要自然、口语化，像真人对话`
+
 export class AIClient {
   private config: AIClientConfig
 
@@ -84,6 +97,28 @@ export class AIClient {
     } catch (error: any) {
       const elapsed = ((Date.now() - startTime) / 1000).toFixed(1)
       console.error(`[AIClient] 聊天回复失败 (${elapsed}s):`, error?.message || error)
+      throw error
+    }
+  }
+
+  /**
+   * 基于文本生成聊天回复（DB 感知源用）：直接喂对方消息文本，免去截图 OCR。
+   * 返回 null 表示无需回复（[SKIP]）。
+   */
+  async getReplyFromText(text: string): Promise<string | null> {
+    if (!text || !text.trim()) return null
+    const startTime = Date.now()
+    try {
+      const replyText = await this.callText(
+        `${REPLY_TEXT_SYSTEM_PROMPT}\n\n对方消息：${text.trim()}`
+      )
+      const elapsed = ((Date.now() - startTime) / 1000).toFixed(1)
+      console.log(`[AIClient] getReplyFromText 完成 (${elapsed}s):`, replyText?.slice(0, 100))
+      if (!replyText || replyText.trim() === '[SKIP]') return null
+      return replyText.trim()
+    } catch (error: any) {
+      const elapsed = ((Date.now() - startTime) / 1000).toFixed(1)
+      console.error(`[AIClient] 文本回复失败 (${elapsed}s):`, error?.message || error)
       throw error
     }
   }

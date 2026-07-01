@@ -22,6 +22,8 @@ import { clearLayoutCache } from './rpa/vision-utils'
 import { delay } from './rpa/util'
 import { HeartbeatService } from './linghu/heartbeat'
 import { shouldHandleChat } from './linghu/remark'
+import { MessageSource, SidecarMessageSource } from './linghu/message-source'
+import { transcribeVoice, VoiceTranscriber } from './rpa/voice-utils'
 
 /** 运行模式：auto = 全自动任务编排；assisted = 仅监控聊天变化 + 上传 CRM 等人工指令。 */
 export type OperationMode = 'auto' | 'assisted'
@@ -53,6 +55,10 @@ export interface OrchestratorOptions {
   windowCheckIntervalMs?: number // default 5000
   unreadCheckIntervalMs?: number // default 3000
   windowMovePx?: number // default 5
+  // ── DB 感知源（DB 为主 + VLM 兜底） ──
+  enableDbSource?: boolean // default true；置 false 强制走 VLM 视觉感知
+  sidecarUrl?: string // wechat-local-mcp sidecar 地址（默认 http://127.0.0.1:5678）
+  voiceTranscriber?: VoiceTranscriber // 语音 ASR（缺省语音转人工兜底）
 }
 
 export class Orchestrator {
@@ -65,6 +71,8 @@ export class Orchestrator {
   private checkingUnread = false
   private lastBounds: Bounds | null = null
   private readonly heartbeat: HeartbeatService
+  /** DB 感知源（sidecar）；null 表示降级走 VLM 视觉感知。 */
+  private dbSource: MessageSource | null = null
 
   constructor(private readonly opts: OrchestratorOptions) {
     const executor = new TaskExecutor({
@@ -135,6 +143,9 @@ export class Orchestrator {
     const info = await getWechatWindowInfo(this.opts.appType)
     this.lastBounds = info?.bounds ?? null
 
+    // 1.5 选择感知源：DB 为主，失败降级 VLM（沿用「输入模式」日志范式）
+    await this.initPerceptionSource()
+
     this.running = true
 
     // 2. 任务调度（含 CRM 拉取 + 处理）
@@ -173,8 +184,30 @@ export class Orchestrator {
     }
 
     await this.scheduler.stop()
+    this.dbSource = null
     await this.opts.device.onSessionStop?.()
     this.log('skip', '自动模式已停止')
+  }
+
+  // ── 感知源选择：DB sidecar 为主 + VLM 兜底 ──
+  private async initPerceptionSource(): Promise<void> {
+    this.dbSource = null
+    // 仅微信支持 DB 读取；企业微信等一律走 VLM。
+    if (this.opts.enableDbSource === false || this.opts.appType !== 'wechat') {
+      this.log('thinking', '感知模式：视觉（截图 + VLM）')
+      return
+    }
+    try {
+      const src = await SidecarMessageSource.create({ baseUrl: this.opts.sidecarUrl })
+      if (src) {
+        this.dbSource = src
+        this.log('thinking', '感知模式：数据库（wechat-local-mcp sidecar，VLM 兜底）')
+      } else {
+        this.log('thinking', '感知模式：视觉（截图 + VLM）— sidecar 不可达，已降级')
+      }
+    } catch (e: any) {
+      this.log('thinking', `感知模式：视觉（截图 + VLM）— sidecar 初始化异常已降级: ${e?.message || e}`)
+    }
   }
 
   // ── 检测器 A：窗口变化（对齐 D02 §2.4，>5px 视为变化） ──
@@ -209,53 +242,125 @@ export class Orchestrator {
     this.reinitializing = false
   }
 
-  // ── 检测器 B：未读消息 → 打开会话 → 上传 CRM → 生成回复任务 ──
+  // ── 检测器 B：未读消息 → 生成回复任务（DB 为主，VLM 兜底） ──
   private async checkUnread(): Promise<void> {
     if (!this.running || this.checkingUnread || this.reinitializing) return
     this.checkingUnread = true
     try {
-      const unread = await this.opts.device.hasUnreadMessage()
-      const entrance = unread.chatEntranceArea?.coordinates
-      if (!unread.hasUnread || !entrance) return
-
-      await this.mutex.runExclusive(async () => {
-        this.log('thinking', '检测到未读消息，正在打开会话并上报 CRM...')
-        await this.opts.device.activeUnreadByClick(entrance)
-        await delay(600)
-
-        const contact = await this.opts.device.isChatContactUnread()
-        if (contact.firstContactCoords) {
-          await this.opts.device.clickUnreadContact(contact.firstContactCoords)
-          await delay(500)
-        }
-
-        // Phase 4: 前缀闸门 — R- 跳过不回复
-        const prefix = await this.opts.device.detectRemarkPrefix?.()
-        if (!shouldHandleChat(prefix ?? null)) {
-          this.log('skip', `前缀闸门: 备注为 R-（人工跟进中），跳过自动回复`)
-          return
-        }
-
-        const shot = await this.opts.device.screenshot()
-        const ref = await this.opts.crm.uploadScreenshot(shot, 'unread_chat')
-        this.log('thinking', `已上传聊天截图: ${ref}`)
-
-        const analysis = await this.opts.crm.analyzeMessage(shot)
-        if (analysis.replyText) {
-          const task = createTask({
-            type: 'reply_message',
-            payload: { message: analysis.replyText },
-            appType: this.opts.appType,
-            priority: TaskPriority.High
-          })
-          this.scheduler.enqueue(task)
-          this.log('thinking', `CRM 生成回复任务: ${analysis.replyText.slice(0, 40)}`)
-        }
-      })
+      if (this.dbSource) {
+        await this.checkUnreadViaDb(this.dbSource)
+      } else {
+        await this.checkUnreadViaVlm()
+      }
     } catch (e: any) {
       this.log('error', `未读处理异常: ${e?.message || e}`)
     } finally {
       this.checkingUnread = false
     }
+  }
+
+  // ── DB 路径：结构化读取新消息 → 前缀闸门 → 类型路由 → 生成回复 ──
+  // 仅做"读 + 生成 + 入队"，不占输入锁；实际发送由调度器经 RPA 串行执行。
+  private async checkUnreadViaDb(source: MessageSource): Promise<void> {
+    const messages = await source.pollNewMessages()
+    if (messages.length === 0) return
+
+    for (const m of messages) {
+      // 前缀闸门：R-（人工跟进中）跳过
+      if (!shouldHandleChat(m.prefix)) {
+        this.log('skip', `前缀闸门: ${m.talkerId} 备注 R-（人工跟进中），跳过`)
+        continue
+      }
+
+      let replyText: string | null = null
+      if (m.kind === 'text' || m.kind === 'link') {
+        replyText = await this.analyzeText(m.text, m.talkerId)
+      } else if (m.kind === 'voice') {
+        const transcript = m.voicePath
+          ? await transcribeVoice(m.voicePath, this.opts.voiceTranscriber)
+          : null
+        if (!transcript) {
+          // 转写不可用 → 语音转人工兜底
+          this.scheduler.enqueue(
+            createTask({
+              type: 'voice_process',
+              payload: { talkerId: m.talkerId, msgSvrId: m.msgSvrId, voicePath: m.voicePath },
+              appType: this.opts.appType,
+              priority: TaskPriority.Low
+            })
+          )
+          this.log('thinking', `语音消息转人工兜底: ${m.talkerId}`)
+          continue
+        }
+        this.log('thinking', `语音转写: ${transcript.slice(0, 40)}`)
+        replyText = await this.analyzeText(transcript, m.talkerId)
+      } else {
+        // image / other：暂不自动回复
+        continue
+      }
+
+      if (replyText) {
+        // 发送者已确定 → 搜索定位该 talker 再发送（复用 send_message 的"搜索目标→发送"）
+        const task = createTask({
+          type: 'send_message',
+          payload: { target: m.talkerId, message: replyText },
+          appType: this.opts.appType,
+          priority: TaskPriority.High
+        })
+        this.scheduler.enqueue(task)
+        this.log('reply', `生成回复 → ${m.talkerId}: ${replyText.slice(0, 40)}`)
+      }
+    }
+  }
+
+  /** 文本消息分析：优先用 CRM 的文本分析；未实现则返回 null（不强行回退截图）。 */
+  private async analyzeText(text: string, target: string): Promise<string | null> {
+    if (this.opts.crm.analyzeMessageText) {
+      const r = await this.opts.crm.analyzeMessageText(text, target)
+      return r.replyText ?? null
+    }
+    return null
+  }
+
+  // ── VLM 兜底路径：原截图 + 视觉感知流程（DB 不可用时使用） ──
+  private async checkUnreadViaVlm(): Promise<void> {
+    const unread = await this.opts.device.hasUnreadMessage()
+    const entrance = unread.chatEntranceArea?.coordinates
+    if (!unread.hasUnread || !entrance) return
+
+    await this.mutex.runExclusive(async () => {
+      this.log('thinking', '检测到未读消息，正在打开会话并上报 CRM...')
+      await this.opts.device.activeUnreadByClick(entrance)
+      await delay(600)
+
+      const contact = await this.opts.device.isChatContactUnread()
+      if (contact.firstContactCoords) {
+        await this.opts.device.clickUnreadContact(contact.firstContactCoords)
+        await delay(500)
+      }
+
+      // Phase 4: 前缀闸门 — R- 跳过不回复
+      const prefix = await this.opts.device.detectRemarkPrefix?.()
+      if (!shouldHandleChat(prefix ?? null)) {
+        this.log('skip', `前缀闸门: 备注为 R-（人工跟进中），跳过自动回复`)
+        return
+      }
+
+      const shot = await this.opts.device.screenshot()
+      const ref = await this.opts.crm.uploadScreenshot(shot, 'unread_chat')
+      this.log('thinking', `已上传聊天截图: ${ref}`)
+
+      const analysis = await this.opts.crm.analyzeMessage(shot)
+      if (analysis.replyText) {
+        const task = createTask({
+          type: 'reply_message',
+          payload: { message: analysis.replyText },
+          appType: this.opts.appType,
+          priority: TaskPriority.High
+        })
+        this.scheduler.enqueue(task)
+        this.log('thinking', `CRM 生成回复任务: ${analysis.replyText.slice(0, 40)}`)
+      }
+    })
   }
 }

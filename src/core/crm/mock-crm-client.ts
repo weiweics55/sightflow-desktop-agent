@@ -27,6 +27,8 @@ export interface MockCrmDeps {
   log?: (msg: string) => void
   /** 可选：用 provider VLM 生成回复话术，作为 CRM "智能生成话术" 的本地替身。 */
   generateReply?: (chatBase64: string, target?: string) => Promise<string | undefined>
+  /** 可选：基于文本生成回复话术（DB 感知源用），接 AIClient.getReplyFromText。 */
+  generateReplyFromText?: (text: string, target?: string) => Promise<string | undefined>
 }
 
 interface InboxEntry {
@@ -41,11 +43,13 @@ export class MockCrmClient implements CrmClient {
   private readonly baseDir: string
   private readonly log: (msg: string) => void
   private readonly generateReply?: MockCrmDeps['generateReply']
+  private readonly generateReplyFromText?: MockCrmDeps['generateReplyFromText']
 
   constructor(deps: MockCrmDeps) {
     this.baseDir = deps.baseDir
     this.log = deps.log ?? ((m) => console.log('[MockCrm]', m))
     this.generateReply = deps.generateReply
+    this.generateReplyFromText = deps.generateReplyFromText
   }
 
   private inboxPath(): string {
@@ -152,6 +156,18 @@ export class MockCrmClient implements CrmClient {
         if (replyText) return { replyText, action: 'reply' }
       } catch (e: any) {
         this.log(`generateReply 失败，回退固定话术: ${e?.message || e}`)
+      }
+    }
+    return { replyText: '您好，已收到您的消息，我们会尽快回复您。', action: 'reply' }
+  }
+
+  async analyzeMessageText(text: string, target?: string): Promise<MessageAnalysisResult> {
+    if (this.generateReplyFromText) {
+      try {
+        const replyText = await this.generateReplyFromText(text, target)
+        if (replyText) return { replyText, action: 'reply' }
+      } catch (e: any) {
+        this.log(`generateReplyFromText 失败，回退固定话术: ${e?.message || e}`)
       }
     }
     return { replyText: '您好，已收到您的消息，我们会尽快回复您。', action: 'reply' }
