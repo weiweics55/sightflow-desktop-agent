@@ -45,6 +45,23 @@ export interface MessageSource {
   pollNewMessages(): Promise<ActionableMessage[]>
 }
 
+// ── 纯函数：非人工会话过滤 ──
+//
+// 公众号推送、文件传输助手、品牌服务聚合伪会话等不是真实客户，不应触发自动回复。
+// 实测发现：公众号消息在 WCDB 里会同时挂在真实公众号 wxid（gh_*）和
+// brandsessionholder/brandservicesessionholder 聚合伪会话下，两个 talkerId 不同、
+// 内容相同 —— 若不过滤，会被当成两条独立客户消息各生成一次回复。
+
+const NON_ACTIONABLE_TALKER_IDS = new Set(['filehelper'])
+
+/** 是否为非人工会话（公众号 / 文件传输助手 / 品牌服务聚合伪会话），不应自动回复。 */
+export function isNonActionableTalker(talkerId: string): boolean {
+  if (NON_ACTIONABLE_TALKER_IDS.has(talkerId)) return true
+  if (talkerId.startsWith('gh_')) return true // 公众号
+  if (/sessionholder$/i.test(talkerId)) return true // 品牌服务等聚合伪会话
+  return false
+}
+
 // ── 纯函数：消息类型分类 ──
 
 /** MSG.Type → 业务消息种类。 */
@@ -82,6 +99,8 @@ export class DbMessageSource implements MessageSource {
     for (const m of raw) {
       // 防自我循环：自己发出的消息不处理（IsSender 标志位，确定性）。
       if (m.isSender) continue
+      // 非人工会话（公众号/文件传输助手/品牌聚合伪会话）不自动回复。
+      if (isNonActionableTalker(m.talkerId)) continue
       // 消息级去重（MsgSvrID 唯一）。
       if (!m.msgSvrId || this.seen.has(m.msgSvrId)) continue
       this.seen.add(m.msgSvrId)
@@ -214,13 +233,15 @@ export class SidecarMessageSource implements MessageSource {
       if (ts > maxTs) maxTs = ts
 
       const talkerId = String(m.username ?? '')
+      // 非人工会话（公众号/文件传输助手/品牌聚合伪会话）不自动回复。
+      if (isNonActionableTalker(talkerId)) continue
+      // 防自我循环：自己发出的（sender='me'）跳过。
+      if (m.sender === 'me') continue
+
       const text = String(m.content ?? '')
       const id = `${talkerId}|${ts}|${text.slice(0, 24)}`
       if (this.seen.has(id)) continue
       this.seen.add(id)
-
-      // 防自我循环：自己发出的（sender='me'）跳过。
-      if (m.sender === 'me') continue
 
       const remark = typeof m.chat === 'string' && m.chat ? m.chat : null
       out.push({

@@ -8,7 +8,8 @@ import {
   ActionableMessage,
   mapSidecarType,
   SidecarMessageSource,
-  FetchLike
+  FetchLike,
+  isNonActionableTalker
 } from './message-source'
 import { shouldHandleChat } from './remark'
 
@@ -140,6 +141,34 @@ describe('DbMessageSource.pollNewMessages', () => {
     expect(got[0].remark).toBe(null)
     expect(got[0].prefix).toBe(null)
   })
+
+  it('filters out non-actionable talkers (official accounts / brand pseudo-sessions)', async () => {
+    const reader = new FakeReader([
+      [
+        msg({ msgSvrId: 'gh', talkerId: 'gh_93119cc8064a', content: '公众号推送' }),
+        msg({ msgSvrId: 'brand', talkerId: 'brandsessionholder', content: '品牌服务聚合' }),
+        msg({ msgSvrId: 'fh', talkerId: 'filehelper', content: '文件传输助手' }),
+        msg({ msgSvrId: 'real', talkerId: 'wxid_real_customer', content: '真实客户消息' })
+      ]
+    ])
+    const src = new DbMessageSource(reader)
+    const got = await src.pollNewMessages()
+    expect(got.map((m) => m.msgSvrId)).toEqual(['real'])
+  })
+})
+
+describe('isNonActionableTalker', () => {
+  it('flags official accounts (gh_ prefix), brand pseudo-sessions, and filehelper', () => {
+    expect(isNonActionableTalker('gh_93119cc8064a')).toBe(true)
+    expect(isNonActionableTalker('brandsessionholder')).toBe(true)
+    expect(isNonActionableTalker('brandservicesessionholder')).toBe(true)
+    expect(isNonActionableTalker('filehelper')).toBe(true)
+  })
+
+  it('does not flag real contacts', () => {
+    expect(isNonActionableTalker('wxid_real_customer')).toBe(false)
+    expect(isNonActionableTalker('wxid_d13z7ar6h7r512')).toBe(false)
+  })
 })
 
 // ── Sidecar 源 ──
@@ -230,5 +259,23 @@ describe('SidecarMessageSource', () => {
     expect(first.map((m) => m.text)).toEqual(['重复'])
     const second = await src!.pollNewMessages()
     expect(second.map((m) => m.text)).toEqual(['新的'])
+  })
+
+  it('filters out official-account / brand pseudo-session duplicates (real-world bug: same push under gh_* and brandsessionholder)', async () => {
+    const fetchImpl = fakeFetch([
+      [
+        sidecarMsg({ username: 'gh_93119cc8064a', chat: '界面新闻', content: '网易CC直播将停运' }),
+        sidecarMsg({
+          username: 'brandsessionholder',
+          chat: 'brandsessionholder',
+          content: '网易CC直播将停运'
+        }),
+        sidecarMsg({ username: 'filehelper', chat: '文件传输助手', content: '你好呀' }),
+        sidecarMsg({ username: 'wxid_real', chat: 'A-L001', content: '真实客户咨询' })
+      ]
+    ])
+    const src = await SidecarMessageSource.create({ fetchImpl })
+    const got = await src!.pollNewMessages()
+    expect(got.map((m) => m.talkerId)).toEqual(['wxid_real'])
   })
 })
