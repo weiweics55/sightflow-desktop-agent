@@ -47,17 +47,23 @@ export interface MessageSource {
 
 // ── 纯函数：非人工会话过滤 ──
 //
-// 公众号推送、文件传输助手、品牌服务聚合伪会话等不是真实客户，不应触发自动回复。
+// 公众号推送、文件传输助手、品牌服务聚合伪会话、群聊等不是 1:1 客户/线索，
+// 不应触发自动回复（linghu 的业务模型是备注 A-/R- 前缀 + 加好友的 1:1 转化）。
 // 实测发现：公众号消息在 WCDB 里会同时挂在真实公众号 wxid（gh_*）和
 // brandsessionholder/brandservicesessionholder 聚合伪会话下，两个 talkerId 不同、
 // 内容相同 —— 若不过滤，会被当成两条独立客户消息各生成一次回复。
+// 群聊（@chatroom）同样排除：微信"折叠不常聊的群聊"功能会让同一条群消息在
+// SessionTable 里产生两次时间戳跳变的写入（一次挂在 @placeholder_foldgroup
+// 聚合伪会话下，一次挂在真实 @chatroom 下），被 sidecar 误判成两条"新消息"。
 
 const NON_ACTIONABLE_TALKER_IDS = new Set(['filehelper'])
 
-/** 是否为非人工会话（公众号 / 文件传输助手 / 品牌服务聚合伪会话），不应自动回复。 */
+/** 是否为非人工会话（公众号 / 文件传输助手 / 品牌服务聚合伪会话 / 群聊），不应自动回复。 */
 export function isNonActionableTalker(talkerId: string): boolean {
   if (NON_ACTIONABLE_TALKER_IDS.has(talkerId)) return true
   if (talkerId.startsWith('gh_')) return true // 公众号
+  if (talkerId.startsWith('@placeholder')) return true // 折叠群聊等聚合占位会话
+  if (talkerId.endsWith('@chatroom')) return true // 群聊
   if (/sessionholder$/i.test(talkerId)) return true // 品牌服务等聚合伪会话
   return false
 }
@@ -233,7 +239,9 @@ export class SidecarMessageSource implements MessageSource {
       if (ts > maxTs) maxTs = ts
 
       const talkerId = String(m.username ?? '')
-      // 非人工会话（公众号/文件传输助手/品牌聚合伪会话）不自动回复。
+      // 群聊不自动回复（is_group 字段直接判断，双保险；talkerId 规则见 isNonActionableTalker）。
+      if (m.is_group) continue
+      // 非人工会话（公众号/文件传输助手/品牌聚合伪会话/群聊）不自动回复。
       if (isNonActionableTalker(talkerId)) continue
       // 防自我循环：自己发出的（sender='me'）跳过。
       if (m.sender === 'me') continue

@@ -142,12 +142,13 @@ describe('DbMessageSource.pollNewMessages', () => {
     expect(got[0].prefix).toBe(null)
   })
 
-  it('filters out non-actionable talkers (official accounts / brand pseudo-sessions)', async () => {
+  it('filters out non-actionable talkers (official accounts / brand pseudo-sessions / group chats)', async () => {
     const reader = new FakeReader([
       [
         msg({ msgSvrId: 'gh', talkerId: 'gh_93119cc8064a', content: '公众号推送' }),
         msg({ msgSvrId: 'brand', talkerId: 'brandsessionholder', content: '品牌服务聚合' }),
         msg({ msgSvrId: 'fh', talkerId: 'filehelper', content: '文件传输助手' }),
+        msg({ msgSvrId: 'group', talkerId: '20687351197@chatroom', content: '群聊消息' }),
         msg({ msgSvrId: 'real', talkerId: 'wxid_real_customer', content: '真实客户消息' })
       ]
     ])
@@ -163,6 +164,11 @@ describe('isNonActionableTalker', () => {
     expect(isNonActionableTalker('brandsessionholder')).toBe(true)
     expect(isNonActionableTalker('brandservicesessionholder')).toBe(true)
     expect(isNonActionableTalker('filehelper')).toBe(true)
+  })
+
+  it('flags group chats and folded-group placeholder sessions', () => {
+    expect(isNonActionableTalker('20687351197@chatroom')).toBe(true)
+    expect(isNonActionableTalker('@placeholder_foldgroup')).toBe(true)
   })
 
   it('does not flag real contacts', () => {
@@ -271,6 +277,29 @@ describe('SidecarMessageSource', () => {
           content: '网易CC直播将停运'
         }),
         sidecarMsg({ username: 'filehelper', chat: '文件传输助手', content: '你好呀' }),
+        sidecarMsg({ username: 'wxid_real', chat: 'A-L001', content: '真实客户咨询' })
+      ]
+    ])
+    const src = await SidecarMessageSource.create({ fetchImpl })
+    const got = await src!.pollNewMessages()
+    expect(got.map((m) => m.talkerId)).toEqual(['wxid_real'])
+  })
+
+  it('filters out group chats and folded-group duplicates (real-world bug: 微信折叠群聊 fires twice for one event)', async () => {
+    const fetchImpl = fakeFetch([
+      [
+        sidecarMsg({
+          username: '20687351197@chatroom',
+          chat: '某群',
+          content: '群里的消息',
+          is_group: true
+        }),
+        sidecarMsg({
+          username: '@placeholder_foldgroup',
+          chat: '@placeholder_foldgroup',
+          content: '群里的消息',
+          is_group: true
+        }),
         sidecarMsg({ username: 'wxid_real', chat: 'A-L001', content: '真实客户咨询' })
       ]
     ])
