@@ -154,6 +154,8 @@ interface AppSettings {
     tenantId?: string
     userId?: string
     deviceStatus?: unknown
+    rememberPassword?: boolean
+    savedPassword?: string
   }
   automation?: {
     dailyAddLimit: number
@@ -283,14 +285,19 @@ function LoginView({ onLogin }: { onLogin: (account: string) => void }): React.J
   const [account, setAccount] = useState('')
   const [password, setPassword] = useState('')
   const [company, setCompany] = useState('')
+  const [rememberPassword, setRememberPassword] = useState(false)
   const [busy, setBusy] = useState(false)
 
-  // 回填上次登录成功保存的公司名称/账号，避免每次都要重新输入。
+  // 回填上次登录成功保存的公司名称/账号，勾选过"记住密码"时一并回填密码。
   useEffect(() => {
     void (async () => {
       const settings = (await window.electron?.invoke('settings:getAll')) as AppSettings | undefined
       if (settings?.auth?.companyName) setCompany(settings.auth.companyName)
       if (settings?.auth?.wechatNo) setAccount(settings.auth.wechatNo)
+      if (settings?.auth?.rememberPassword) {
+        setRememberPassword(true)
+        if (settings.auth.savedPassword) setPassword(settings.auth.savedPassword)
+      }
     })()
   }, [])
 
@@ -312,7 +319,8 @@ function LoginView({ onLogin }: { onLogin: (account: string) => void }): React.J
       const result = (await window.electron?.invoke('auth:login', {
         companyName: company.trim(),
         wechatNo: account.trim(),
-        loginPassword: password
+        loginPassword: password,
+        rememberPassword
       })) as { success: boolean; error?: string } | undefined
       if (!result?.success) {
         showToast(result?.error || '登录失败', 'error')
@@ -322,7 +330,7 @@ function LoginView({ onLogin }: { onLogin: (account: string) => void }): React.J
     } finally {
       setBusy(false)
     }
-  }, [account, company, password, onLogin])
+  }, [account, company, password, rememberPassword, onLogin])
 
   return (
     <div className="lh-login">
@@ -382,6 +390,15 @@ function LoginView({ onLogin }: { onLogin: (account: string) => void }): React.J
             onKeyDown={(e) => e.key === 'Enter' && handleLogin()}
           />
         </div>
+        <label className="lh-checkbox-row">
+          <input
+            type="checkbox"
+            checked={rememberPassword}
+            onChange={(e) => setRememberPassword(e.target.checked)}
+            disabled={busy}
+          />
+          记住密码
+        </label>
         <button
           className="lh-btn lh-btn-primary"
           style={{ height: 54, marginTop: 14 }}

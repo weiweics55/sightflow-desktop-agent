@@ -87,6 +87,9 @@ interface AppSettings {
     tenantId?: string
     userId?: string
     deviceStatus?: unknown
+    // 记住密码：勾选时把密码明文存本地用于回填，取消勾选时清除
+    rememberPassword?: boolean
+    savedPassword?: string
   }
   // 自动化运营参数（对应设计图「设置」面板）
   automation: {
@@ -639,14 +642,20 @@ app.whenReady().then(async () => {
     'auth:login',
     async (
       _event,
-      payload: { companyName: string; wechatNo: string; loginPassword: string }
+      payload: {
+        companyName: string
+        wechatNo: string
+        loginPassword: string
+        rememberPassword?: boolean
+      }
     ): Promise<{ success: boolean; error?: string; data?: Record<string, unknown> }> => {
+      const { companyName, wechatNo, loginPassword } = payload
       let res: Response
       try {
         res = await fetch(`${WECHAT_CLIENT_API_BASE_URL}/openApi/wechatClient/login`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
+          body: JSON.stringify({ companyName, wechatNo, loginPassword })
         })
       } catch (e: unknown) {
         const message = e instanceof Error ? e.message : String(e)
@@ -673,16 +682,19 @@ app.whenReady().then(async () => {
         return { success: false, error: body.msg || '登录失败' }
       }
 
+      const rememberPassword = payload.rememberPassword === true
       const current = normalizeSettings(settingsStore.store)
       settingsStore.set({
         ...current,
         auth: {
           ...current.auth,
-          companyName: payload.companyName,
-          wechatNo: payload.wechatNo,
+          companyName,
+          wechatNo,
           tenantId: body.data?.tenantId,
           userId: body.data?.userId,
-          deviceStatus: body.data?.deviceStatus
+          deviceStatus: body.data?.deviceStatus,
+          rememberPassword,
+          savedPassword: rememberPassword ? loginPassword : undefined
         }
       } as any)
 
@@ -1565,7 +1577,9 @@ function normalizeSettings(raw: any): AppSettings {
       wechatNo: typeof raw?.auth?.wechatNo === 'string' ? raw.auth.wechatNo : undefined,
       tenantId: typeof raw?.auth?.tenantId === 'string' ? raw.auth.tenantId : undefined,
       userId: typeof raw?.auth?.userId === 'string' ? raw.auth.userId : undefined,
-      deviceStatus: raw?.auth?.deviceStatus
+      deviceStatus: raw?.auth?.deviceStatus,
+      rememberPassword: raw?.auth?.rememberPassword === true,
+      savedPassword: typeof raw?.auth?.savedPassword === 'string' ? raw.auth.savedPassword : undefined
     },
     automation: {
       dailyAddLimit: clampNumber(raw?.automation?.dailyAddLimit, 5, 30, 20),
