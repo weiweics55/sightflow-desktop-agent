@@ -5,7 +5,7 @@
 // 所有感知和动作能力在这里汇聚
 
 import { DesktopDevice } from './device'
-import { AIClient } from './ai-client'
+import { AIClient, WechatStatus } from './ai-client'
 import { AppType } from './rpa/types'
 import { BBox } from './rpa/vision-utils'
 import { RemarkPrefix } from './linghu/remark'
@@ -50,6 +50,7 @@ export class RPADevice implements DesktopDevice {
   private appType: AppType = 'wechat'
   private aiClient: AIClient | null = null
   private contactListSnapshot: Electron.NativeImage | null = null
+  private wechatStatusListener: ((status: WechatStatus) => void) | null = null
 
   setAppType(appType: AppType): void {
     this.appType = appType
@@ -58,6 +59,13 @@ export class RPADevice implements DesktopDevice {
   setApiKey(apiKey: string): void {
     if (!apiKey) return
     this.aiClient = new AIClient({ apiKey })
+    this.aiClient.setOnWechatStatusChange(this.wechatStatusListener)
+  }
+
+  /** 微信界面状态（由 VLM 每次调用附带判定）变为异常时的回调。 */
+  setWechatStatusListener(cb: (status: WechatStatus) => void): void {
+    this.wechatStatusListener = cb
+    this.aiClient?.setOnWechatStatusChange(cb)
   }
 
   // ── 生命周期 ──

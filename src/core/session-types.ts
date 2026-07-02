@@ -1,5 +1,6 @@
 import { AppType } from './rpa/types'
 import { MemoryCardBrief, TraceStepInput } from './trace/trace-types'
+import { WechatStatus } from './ai-client'
 
 export interface ProviderInput {
   screenshot: string
@@ -28,6 +29,11 @@ export type SessionEvent =
 
 export interface ProviderAdapter {
   run(input: ProviderInput): AsyncIterable<ProviderEvent>
+  /**
+   * 微信界面状态（由 VLM 每次调用附带判定"是否正常"）变为异常时的回调。
+   * 可选方法，仅内部持有 AIClient 的实现（如 LocalProvider）需要实现。
+   */
+  setWechatStatusListener?(cb: (status: WechatStatus) => void): void
 }
 
 export interface RuntimeHostControls {

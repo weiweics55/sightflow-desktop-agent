@@ -30,6 +30,53 @@ export interface AIClientConfig {
 const DEFAULT_MODEL = 'doubao-seed-2-0-lite-260215'
 const DEFAULT_BASE_URL = 'https://ark.cn-beijing.volces.com/api/v3'
 
+export interface WechatStatus {
+  isNormal: boolean
+  reason?: string
+  detectedAt: number
+}
+
+/** 追加到每次带截图 VLM 调用的 system prompt 末尾，规范"微信界面是否正常"的回答格式。 */
+const WECHAT_STATUS_PROMPT_SUFFIX = `
+
+此外，请在回答末尾另起一行，用固定标签追加你对当前微信/企业微信界面状态的判断，不要省略：
+界面正常：<wechat_status>normal</wechat_status>
+界面异常（如弹出错误/风控提示框、掉线、卡在登录/扫码页、白屏无响应等）：<wechat_status>abnormal:一句话简述原因</wechat_status>`
+
+const WECHAT_STATUS_TAG_RE = /<wechat_status>\s*(normal|abnormal:[^<]*)\s*<\/wechat_status>/i
+
+/**
+ * 从 VLM 原始响应中提取 <wechat_status> 标签并剥离，返回给调用方的文本必须和
+ * 未加这个子问题时逐字节一致——vision-utils.ts 里有几处对响应做精确字符串匹配
+ * （如 `=== 'none'`），标签留在文本里会直接破坏这些匹配。
+ */
+export function extractAndStripWechatStatus(text: string): {
+  cleanText: string
+  status: { isNormal: boolean; reason?: string } | null
+} {
+  const match = text.match(WECHAT_STATUS_TAG_RE)
+  if (!match) {
+    return { cleanText: text, status: null }
+  }
+  const raw = match[1].trim()
+  const status = raw.toLowerCase().startsWith('abnormal')
+    ? { isNormal: false, reason: raw.slice(raw.indexOf(':') + 1).trim() || undefined }
+    : { isNormal: true }
+  const cleanText = (text.slice(0, match.index) + text.slice(match.index! + match[0].length)).trim()
+  return { cleanText, status }
+}
+
+/**
+ * 纯函数：是否应该触发"界面状态变化"回调——只在从"未知/正常"变为"异常"时触发一次，
+ * 避免 3~5 秒一次的高频 VLM 采样把上报刷屏。
+ */
+export function shouldReportWechatStatusChange(
+  previous: { isNormal: boolean } | null,
+  current: { isNormal: boolean }
+): boolean {
+  return !current.isNormal && previous?.isNormal !== false
+}
+
 const REPLY_SYSTEM_PROMPT = `你是一个微信自动回复助手。你会收到一张微信/企业微信的聊天窗口截图。
 
 ## 你的任务
@@ -57,6 +104,8 @@ const REPLY_TEXT_SYSTEM_PROMPT = `你是一个微信自动回复助手。你会�
 
 export class AIClient {
   private config: AIClientConfig
+  private lastWechatStatus: WechatStatus | null = null
+  private onWechatStatusChange: ((status: WechatStatus) => void) | null = null
 
   constructor(config: Partial<AIClientConfig> & { apiKey: string }) {
     this.config = {
@@ -65,6 +114,20 @@ export class AIClient {
       baseURL: config.baseURL || DEFAULT_BASE_URL,
       systemPrompt: config.systemPrompt || REPLY_SYSTEM_PROMPT
     }
+  }
+
+  /** 最近一次由 VLM 判定的微信界面状态；未曾判定过时为 null。 */
+  getLastWechatStatus(): WechatStatus | null {
+    return this.lastWechatStatus
+  }
+
+  /**
+   * 注册"界面状态由正常/未知变为异常"时的回调（边沿触发，不是每次 VLM 调用都触发）。
+   * 用 setter 而不是构造期配置，因为调用方可能在 API key 变化后重新 new 一个 AIClient，
+   * 需要能在重建后重新挂上。
+   */
+  setOnWechatStatusChange(cb: ((status: WechatStatus) => void) | null): void {
+    this.onWechatStatusChange = cb
   }
 
   /**
@@ -177,7 +240,7 @@ export class AIClient {
     const imageUrl = rawBase64.startsWith('http') ? rawBase64 : `data:image/png;base64,${rawBase64}`
 
     const data = await this.callAPI([
-      { role: 'system', content: systemPrompt },
+      { role: 'system', content: systemPrompt + WECHAT_STATUS_PROMPT_SUFFIX },
       {
         role: 'user',
         content: [
@@ -187,7 +250,19 @@ export class AIClient {
       }
     ])
 
-    return this.extractText(data)
+    const { cleanText, status } = extractAndStripWechatStatus(this.extractText(data))
+    if (status) {
+      // 只有真正解析出标签时才更新/触发；VLM 未遵循格式不等于界面异常（fail-open，
+      // 和 detectHandleableUnreadContact 的 A- 前缀 fail-closed 校验刻意反着来——
+      // 那里错发消息代价高，这里只是可观测性信号，漏报比误报更可接受）。
+      const shouldReport = shouldReportWechatStatusChange(this.lastWechatStatus, status)
+      this.lastWechatStatus = { ...status, detectedAt: Date.now() }
+      if (shouldReport) {
+        this.onWechatStatusChange?.(this.lastWechatStatus)
+      }
+    }
+
+    return cleanText
   }
 
   /**

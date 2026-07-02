@@ -12,6 +12,7 @@
 import { AppType } from './rpa/types'
 import { BBox } from './rpa/vision-utils'
 import { RemarkPrefix } from './linghu/remark'
+import { WechatStatus } from './ai-client'
 
 export interface DesktopDevice {
   // ── 配置 ──
@@ -126,6 +127,12 @@ export interface DesktopDevice {
    * 可选方法，默认返回 true。
    */
   getWindowHealth?(): Promise<boolean>
+
+  /**
+   * 微信界面状态（由 VLM 每次调用附带判定"是否正常"）变为异常时的回调。
+   * 可选方法，仅持有 AIClient 的实现（如 RPADevice）需要实现。
+   */
+  setWechatStatusListener?(cb: (status: WechatStatus) => void): void
 
   /**
    * 检测联系人列表是否有变化（图像对比快速门控）。

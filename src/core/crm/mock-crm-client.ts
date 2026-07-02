@@ -16,7 +16,8 @@ import {
   createTask,
   TaskType,
   TaskPayload,
-  TaskPriority
+  TaskPriority,
+  AutomationConfig
 } from '../tasks/task-types'
 import { AppType } from '../rpa/types'
 import { CrmEvent } from '../linghu/events'
@@ -56,10 +57,46 @@ export class MockCrmClient implements CrmClient {
     return join(this.baseDir, 'crm-inbox.json')
   }
 
+  private automationConfigPath(): string {
+    return join(this.baseDir, 'crm-automation-config.json')
+  }
+
   private uploadsDir(): string {
     const dir = join(this.baseDir, 'crm-uploads')
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
     return dir
+  }
+
+  /**
+   * 本地 Mock 版：从 `${baseDir}/crm-automation-config.json` 读取（CRM 侧/测试手动投放，
+   * 格式 `{"dailyAddLimit":20,"addIntervalMin":10,"replyDelaySec":3}`）。文件不存在或内容
+   * 不完整时返回 null，让调用方按"CRM 未下发参数"处理（阻止自动模式启动），而不是静默
+   * 编造一个默认值。
+   */
+  async fetchAutomationConfig(): Promise<AutomationConfig | null> {
+    const path = this.automationConfigPath()
+    if (!existsSync(path)) {
+      this.log('未找到 crm-automation-config.json，CRM 尚未下发自动化参数')
+      return null
+    }
+    try {
+      const raw = JSON.parse(readFileSync(path, 'utf-8'))
+      const dailyAddLimit = Number(raw?.dailyAddLimit)
+      const addIntervalMin = Number(raw?.addIntervalMin)
+      const replyDelaySec = Number(raw?.replyDelaySec)
+      if (
+        !Number.isFinite(dailyAddLimit) ||
+        !Number.isFinite(addIntervalMin) ||
+        !Number.isFinite(replyDelaySec)
+      ) {
+        this.log('crm-automation-config.json 内容不完整，需含 dailyAddLimit/addIntervalMin/replyDelaySec')
+        return null
+      }
+      return { dailyAddLimit, addIntervalMin, replyDelaySec }
+    } catch (e: any) {
+      this.log(`crm-automation-config.json 解析失败: ${e?.message || e}`)
+      return null
+    }
   }
 
   async fetchPendingTasks(): Promise<TaskItem[]> {

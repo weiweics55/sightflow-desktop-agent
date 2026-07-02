@@ -36,7 +36,7 @@ interface BoxRegions {
 type OperationMode = 'auto' | 'assisted'
 
 const OPERATION_MODE_LABELS: Record<OperationMode, string> = {
-  assisted: '辅助模式',
+  assisted: '辅助模式(待开放)',
   auto: '自动模式'
 }
 
@@ -56,7 +56,15 @@ interface TaskItemView {
     newPrefix?: RemarkPrefix
   }
   lastError?: string
+  retryCount?: number
   createdAt: number
+  completedAt?: number
+}
+
+function formatRecordTime(ts: number): string {
+  const d = new Date(ts)
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
 
 const TASK_TYPE_LABELS: Record<TaskType, string> = {
@@ -437,9 +445,11 @@ function MainView({ account }: { account: string }): React.JSX.Element {
     running: false,
     mode: 'auto'
   })
-  const [showSettings, setShowSettings] = useState(false)
   const [safetyConfirm, setSafetyConfirm] = useState(true)
   const [showStartConfirm, setShowStartConfirm] = useState(false)
+  const [recordsCategory, setRecordsCategory] = useState<'chat' | 'addFriend' | 'pending' | null>(
+    null
+  )
   const logRef = useRef<HTMLDivElement>(null)
 
   const addLog = useCallback((type: LogEntry['type'], content: string) => {
@@ -565,14 +575,19 @@ function MainView({ account }: { account: string }): React.JSX.Element {
       return
     }
 
+    if (mode === 'assisted') {
+      showToast('该模式正在开发中，请等待程序更新', 'error')
+      return
+    }
+
     if (safetyConfirm) {
       setShowStartConfirm(true)
       return
     }
     await doStart()
-  }, [status, safetyConfirm, doStart])
+  }, [status, mode, safetyConfirm, doStart])
 
-  const statusText = status === 'running' ? '运行中' : status === 'error' ? '已停止' : '等待中'
+  const statusText = status === 'running' ? '运行中' : status === 'error' ? '已停止' : '已就绪'
   const statusColor = status === 'running' ? 'var(--lh-green)' : status === 'error' ? 'var(--lh-red)' : 'var(--lh-orange)'
   const avatarLetter = (account || '灵').slice(0, 1).toUpperCase()
   const recentIdx = logs.length - 1
@@ -601,13 +616,23 @@ function MainView({ account }: { account: string }): React.JSX.Element {
 
       {/* 统计卡 */}
       <div className="lh-stats">
-        <StatCard value={stats.todayChat} label="今日沟通" color="var(--lh-blue)" />
-        <StatCard value={stats.todayAddFriend} label="添加好友" color="var(--lh-orange)" />
-        <StatCard value={stats.pendingTasks} label="待处理" color="var(--lh-red)" />
         <StatCard
-          value={`${stats.todayAddFriend}/${stats.addFriendLimit}`}
-          label="好友上限"
-          color="var(--lh-green)"
+          value={stats.todayChat}
+          label="今日沟通"
+          color="var(--lh-blue)"
+          onClick={() => setRecordsCategory('chat')}
+        />
+        <StatCard
+          value={stats.pendingTasks}
+          label="待处理"
+          color="var(--lh-red)"
+          onClick={() => setRecordsCategory('pending')}
+        />
+        <StatCard
+          value={stats.todayAddFriend}
+          label="添加好友"
+          color="var(--lh-orange)"
+          onClick={() => setRecordsCategory('addFriend')}
         />
       </div>
 
@@ -662,18 +687,7 @@ function MainView({ account }: { account: string }): React.JSX.Element {
           {status === 'running' ? <StopGlyph /> : <PlayGlyph />}
           {status === 'running' ? '停止 (F7)' : '启动 (F7)'}
         </button>
-        <button className="lh-btn lh-btn-ghost lh-btn-settings" onClick={() => setShowSettings(true)}>
-          <GearGlyph />
-          设置
-        </button>
       </div>
-
-      {showSettings && (
-        <SettingsSheet
-          onClose={() => setShowSettings(false)}
-          onSafetyConfirmChange={setSafetyConfirm}
-        />
-      )}
 
       {showStartConfirm && (
         <div className="lh-confirm-mask" onClick={() => setShowStartConfirm(false)}>
@@ -681,8 +695,8 @@ function MainView({ account }: { account: string }): React.JSX.Element {
             <div className="lh-confirm-title">确定要启动{OPERATION_MODE_LABELS[mode]}吗？</div>
             <div className="lh-confirm-body">
               {mode === 'auto'
-                ? '启动后将自动检测未读消息并收发微信消息，请确认微信账号与聊天状态已准备好。'
-                : '启动后将监控聊天变化并生成回复建议，需人工确认后才会发送，请确认微信账号与聊天状态已准备好。'}
+                ? '启动后将自动检测并处理符合规则的微信未读消息，请确认微信账号与聊天状态已准备好。'
+                : '启动后将监控聊天窗口变化并生成回复建议，不会主动发送消息，请确认微信账号与聊天状态已准备好。'}
             </div>
             <div className="lh-confirm-actions">
               <button className="lh-btn lh-btn-ghost" onClick={() => setShowStartConfirm(false)}>
@@ -701,6 +715,10 @@ function MainView({ account }: { account: string }): React.JSX.Element {
           </div>
         </div>
       )}
+
+      {recordsCategory && (
+        <TaskRecordsModal category={recordsCategory} onClose={() => setRecordsCategory(null)} />
+      )}
     </div>
   )
 }
@@ -708,14 +726,20 @@ function MainView({ account }: { account: string }): React.JSX.Element {
 function StatCard({
   value,
   label,
-  color
+  color,
+  onClick
 }: {
   value: number | string
   label: string
   color: string
+  onClick?: () => void
 }): React.JSX.Element {
   return (
-    <div className="lh-stat">
+    <div
+      className={`lh-stat${onClick ? ' lh-stat-clickable' : ''}`}
+      onClick={onClick}
+      role={onClick ? 'button' : undefined}
+    >
       <div className="lh-stat-num" style={{ color }}>
         {value}
       </div>
@@ -724,357 +748,103 @@ function StatCard({
   )
 }
 
-function SettingsSheet({
-  onClose,
-  onSafetyConfirmChange
-}: {
-  onClose: () => void
-  onSafetyConfirmChange: (v: boolean) => void
-}): React.JSX.Element {
-  const [dailyAddLimit, setDailyAddLimit] = useState(20)
-  const [addIntervalMin, setAddIntervalMin] = useState(10)
-  const [replyDelaySec, setReplyDelaySec] = useState(3)
-  const [safety, setSafety] = useState(true)
+const RECORDS_CATEGORY_LABELS: Record<'chat' | 'addFriend' | 'pending', string> = {
+  chat: '今日沟通',
+  addFriend: '添加好友',
+  pending: '待处理'
+}
 
-  // 手动任务
+function TaskRecordsModal({
+  category,
+  onClose
+}: {
+  category: 'chat' | 'addFriend' | 'pending'
+  onClose: () => void
+}): React.JSX.Element {
   const [tasks, setTasks] = useState<TaskItemView[]>([])
-  const [taskType, setTaskType] = useState<TaskType>('add_friend')
-  const [target, setTarget] = useState('')
-  const [taskMessage, setTaskMessage] = useState('')
-  const [remark, setRemark] = useState('')
-  const [verifyMessage, setVerifyMessage] = useState('')
-  const [leadId, setLeadId] = useState('')
-  const [oldPrefix, setOldPrefix] = useState<RemarkPrefix>('A')
-  const [newPrefix, setNewPrefix] = useState<RemarkPrefix>('R')
-  const [appointmentDetail, setAppointmentDetail] = useState('')
-  const [enqueuing, setEnqueuing] = useState(false)
+  const [loading, setLoading] = useState(true)
 
   useEffect(() => {
     void (async () => {
-      const settings = (await window.electron?.invoke('settings:getAll')) as AppSettings | undefined
-      const a = settings?.automation
-      if (a) {
-        setDailyAddLimit(a.dailyAddLimit ?? 20)
-        setAddIntervalMin(a.addIntervalMin ?? 10)
-        setReplyDelaySec(a.replyDelaySec ?? 3)
-        setSafety(a.safetyConfirm !== false)
-      }
+      const list = (await window.electron?.invoke('task:list')) as TaskItemView[] | undefined
+      setTasks(list ?? [])
+      setLoading(false)
     })()
   }, [])
 
-  const reloadTasks = useCallback(async () => {
-    const list = (await window.electron?.invoke('task:list')) as TaskItemView[] | undefined
-    setTasks(list ?? [])
-  }, [])
-
-  useEffect(() => {
-    void reloadTasks()
-    const id = window.setInterval(() => void reloadTasks(), 3000)
-    return () => window.clearInterval(id)
-  }, [reloadTasks])
-
-  const handleEnqueue = useCallback(async () => {
-    if (taskType === 'remark_switch') {
-      if (!leadId.trim()) {
-        showToast('切换备注需填写线索 ID', 'error')
-        return
+  const filtered = useMemo(() => {
+    const startOfToday = new Date()
+    startOfToday.setHours(0, 0, 0, 0)
+    const todayTs = startOfToday.getTime()
+    return tasks.filter((t) => {
+      if (category === 'pending') {
+        return t.status === 'pending' || t.status === 'executing' || t.status === 'retrying'
       }
-    } else if (!target.trim()) {
-      return
-    }
-    if (taskType === 'send_message' && !taskMessage.trim()) {
-      showToast('主动咨询需填写消息内容', 'error')
-      return
-    }
-    setEnqueuing(true)
-    try {
-      const payload =
-        taskType === 'add_friend'
-          ? {
-              target: target.trim(),
-              remark: remark.trim() || undefined,
-              verifyMessage: verifyMessage.trim() || undefined
-            }
-          : taskType === 'remark_switch'
-            ? {
-                leadId: leadId.trim(),
-                oldPrefix,
-                newPrefix,
-                appointmentDetail: appointmentDetail.trim() || undefined
-              }
-            : { target: target.trim(), message: taskMessage.trim() }
-      const r = (await window.electron?.invoke('task:enqueue', { type: taskType, payload })) as
-        | { success: boolean; error?: string }
-        | undefined
-      if (r?.success) {
-        showToast('任务已入队', 'success')
-        setTarget('')
-        setTaskMessage('')
-        setRemark('')
-        setVerifyMessage('')
-        setLeadId('')
-        setAppointmentDetail('')
-        void reloadTasks()
-      } else {
-        showToast(r?.error || '入队失败', 'error')
-      }
-    } finally {
-      setEnqueuing(false)
-    }
-  }, [
-    taskType,
-    target,
-    taskMessage,
-    remark,
-    verifyMessage,
-    leadId,
-    oldPrefix,
-    newPrefix,
-    appointmentDetail,
-    reloadTasks
-  ])
-
-  const handleRetry = useCallback(
-    async (id: string) => {
-      await window.electron?.invoke('task:retry', id)
-      void reloadTasks()
-    },
-    [reloadTasks]
-  )
-
-  const handleSave = useCallback(async () => {
-    await window.electron?.invoke('settings:set', {
-      appType: 'wechat', // 目标应用固定为微信
-      automation: { dailyAddLimit, addIntervalMin, replyDelaySec, safetyConfirm: safety }
+      if (t.status !== 'completed' || (t.completedAt ?? 0) < todayTs) return false
+      return category === 'addFriend'
+        ? t.type === 'add_friend'
+        : t.type === 'send_message' || t.type === 'reply_message'
     })
-    onSafetyConfirmChange(safety)
-    showToast('设置已保存', 'success')
-    onClose()
-  }, [dailyAddLimit, addIntervalMin, replyDelaySec, safety, onClose, onSafetyConfirmChange])
+  }, [tasks, category])
 
   return (
     <div className="lh-sheet-mask" onClick={onClose}>
       <div className="lh-sheet" onClick={(e) => e.stopPropagation()}>
-        <h2>⚙ 设置</h2>
-
-        <div className="lh-field">
-          <div className="lh-field-title">手动任务</div>
-          <div className="lh-field-hint">手动添加好友、主动咨询或切换备注，加入任务队列执行（用于测试）</div>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
-            <select
-              className="lh-input"
-              style={{ flex: '0 0 110px' }}
-              value={taskType}
-              onChange={(e) => setTaskType(e.target.value as TaskType)}
-              disabled={enqueuing}
-            >
-              <option value="add_friend">加好友</option>
-              <option value="send_message">主动咨询</option>
-              <option value="remark_switch">切换备注</option>
-            </select>
-            {taskType !== 'remark_switch' && (
-              <input
-                className="lh-input"
-                style={{ flex: 1 }}
-                value={target}
-                onChange={(e) => setTarget(e.target.value)}
-                placeholder="目标（微信号/手机号/备注名）"
-                disabled={enqueuing}
-              />
-            )}
-          </div>
-          {taskType === 'add_friend' && (
-            <>
-              <input
-                className="lh-input"
-                style={{ marginBottom: 8 }}
-                value={remark}
-                onChange={(e) => setRemark(e.target.value)}
-                placeholder="备注（可选，如 A-L001）"
-                disabled={enqueuing}
-              />
-              <input
-                className="lh-input"
-                style={{ marginBottom: 8 }}
-                value={verifyMessage}
-                onChange={(e) => setVerifyMessage(e.target.value)}
-                placeholder="申请话术（可选，发送给对方的验证消息）"
-                disabled={enqueuing}
-              />
-            </>
-          )}
-          {taskType === 'send_message' && (
-            <input
-              className="lh-input"
-              style={{ marginBottom: 8 }}
-              value={taskMessage}
-              onChange={(e) => setTaskMessage(e.target.value)}
-              placeholder="咨询话术内容"
-              disabled={enqueuing}
-            />
-          )}
-          {taskType === 'remark_switch' && (
-            <>
-              <input
-                className="lh-input"
-                style={{ marginBottom: 8 }}
-                value={leadId}
-                onChange={(e) => setLeadId(e.target.value)}
-                placeholder="线索 ID（如 L001）"
-                disabled={enqueuing}
-              />
-              <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
-                <select
-                  className="lh-input"
-                  style={{ flex: 1 }}
-                  value={oldPrefix}
-                  onChange={(e) => setOldPrefix(e.target.value as RemarkPrefix)}
-                  disabled={enqueuing}
-                >
-                  <option value="A">当前前缀 A-（AI跟进）</option>
-                  <option value="Y">当前前缀 Y-（已预约到店）</option>
-                  <option value="R">当前前缀 R-（人工跟进）</option>
-                </select>
-                <select
-                  className="lh-input"
-                  style={{ flex: 1 }}
-                  value={newPrefix}
-                  onChange={(e) => setNewPrefix(e.target.value as RemarkPrefix)}
-                  disabled={enqueuing}
-                >
-                  <option value="R">切换为 R-（人工跟进）</option>
-                  <option value="Y">切换为 Y-（已预约到店）</option>
-                  <option value="A">切换为 A-（AI跟进）</option>
-                </select>
-              </div>
-              <input
-                className="lh-input"
-                style={{ marginBottom: 8 }}
-                value={appointmentDetail}
-                onChange={(e) => setAppointmentDetail(e.target.value)}
-                placeholder="预约详情话术（可选，切换成功后发送）"
-                disabled={enqueuing}
-              />
-            </>
-          )}
-          <button
-            className="lh-btn lh-btn-primary"
-            style={{ width: '100%' }}
-            onClick={handleEnqueue}
-            disabled={(taskType === 'remark_switch' ? !leadId.trim() : !target.trim()) || enqueuing}
-          >
-            {enqueuing ? '入队中...' : '加入任务队列'}
+        <div className="lh-sheet-head">
+          <h2>{RECORDS_CATEGORY_LABELS[category]}记录</h2>
+          <button className="lh-sheet-close" onClick={onClose} aria-label="关闭">
+            <CloseGlyph />
           </button>
-
-          {tasks.length > 0 && (
-            <div style={{ marginTop: 12, maxHeight: 168, overflowY: 'auto' }}>
-              {tasks.slice(0, 30).map((task) => (
-                <div className="lh-task-row" key={task.id} title={task.lastError || ''}>
-                  <span
-                    className="lh-task-dot"
-                    style={{ background: TASK_STATUS_COLORS[task.status] }}
-                  />
-                  <span style={{ flex: '0 0 56px' }}>{TASK_TYPE_LABELS[task.type]}</span>
-                  <span
-                    style={{
-                      flex: 1,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap'
-                    }}
-                  >
-                    {task.payload?.target ||
-                      task.payload?.message ||
-                      (task.payload?.leadId
-                        ? `${task.payload.oldPrefix ?? 'A'}→${task.payload.newPrefix ?? 'R'} ${task.payload.leadId}`
-                        : '—')}
-                  </span>
-                  <span style={{ color: TASK_STATUS_COLORS[task.status] }}>
-                    {TASK_STATUS_LABELS[task.status]}
-                  </span>
-                  {task.status === 'failed' && (
-                    <button className="lh-task-retry" onClick={() => handleRetry(task.id)}>
-                      重试
-                    </button>
-                  )}
-                </div>
-              ))}
+        </div>
+        <div className="lh-field">
+          {loading ? (
+            <div className="lh-field-hint">加载中...</div>
+          ) : filtered.length === 0 ? (
+            <div className="lh-field-hint">暂无记录</div>
+          ) : (
+            <div style={{ maxHeight: 360, overflowY: 'auto' }}>
+              <table className="lh-record-table">
+                <thead>
+                  <tr>
+                    <th>序号</th>
+                    <th>类型</th>
+                    <th>内容</th>
+                    <th>状态</th>
+                    <th>时间</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filtered.map((task, idx) => (
+                    <tr
+                      key={task.id}
+                      title={
+                        task.lastError ||
+                        (task.retryCount ? `已重试 ${task.retryCount} 次` : '')
+                      }
+                    >
+                      <td>{idx + 1}</td>
+                      <td>{TASK_TYPE_LABELS[task.type]}</td>
+                      <td className="lh-record-cell-content">
+                        {task.payload?.target ||
+                          task.payload?.message ||
+                          (task.payload?.leadId
+                            ? `${task.payload.oldPrefix ?? 'A'}→${task.payload.newPrefix ?? 'R'} ${task.payload.leadId}`
+                            : '—')}
+                      </td>
+                      <td style={{ color: TASK_STATUS_COLORS[task.status] }}>
+                        {TASK_STATUS_LABELS[task.status]}
+                      </td>
+                      <td className="lh-record-cell-time">
+                        {task.completedAt
+                          ? formatRecordTime(task.completedAt)
+                          : formatRecordTime(task.createdAt)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
-        </div>
-
-        <div className="lh-field">
-          <div className="lh-field-title">单日好友添加上限</div>
-          <div className="lh-field-hint">5~30人/天，默认20，防止触发微信风控</div>
-          <div className="lh-slider-wrap">
-            <input
-              className="lh-slider"
-              type="range"
-              min={5}
-              max={30}
-              value={dailyAddLimit}
-              onChange={(e) => setDailyAddLimit(Number(e.target.value))}
-            />
-            <span className="lh-slider-val">{dailyAddLimit}</span>
-          </div>
-          <div className="lh-slider-ticks">
-            {[5, 10, 15, 20, 25, 30].map((n) => (
-              <span key={n}>{n}</span>
-            ))}
-          </div>
-        </div>
-
-        <div className="lh-field">
-          <div className="lh-field-title">添加好友间隔</div>
-          <div className="lh-field-hint">两次添加之间的等待时间，模拟真人操作节奏</div>
-          <div className="lh-row" style={{ justifyContent: 'flex-start', gap: 14 }}>
-            <input
-              className="lh-num"
-              type="number"
-              value={addIntervalMin}
-              onChange={(e) => setAddIntervalMin(Number(e.target.value))}
-            />
-            <span className="lh-unit">分钟</span>
-          </div>
-        </div>
-
-        <div className="lh-field">
-          <div className="lh-field-title">消息回复延迟</div>
-          <div className="lh-field-hint">收到消息后延迟回复，模拟真人阅读时间</div>
-          <div className="lh-row" style={{ justifyContent: 'flex-start', gap: 14 }}>
-            <input
-              className="lh-num"
-              type="number"
-              value={replyDelaySec}
-              onChange={(e) => setReplyDelaySec(Number(e.target.value))}
-            />
-            <span className="lh-unit">秒</span>
-          </div>
-        </div>
-
-        <div className="lh-field">
-          <div className="lh-row">
-            <div>
-              <div className="lh-field-title">启动安全确认</div>
-              <div className="lh-field-hint" style={{ marginBottom: 0 }}>
-                自动模式启动前弹出确认提示
-              </div>
-            </div>
-            <button
-              className={`lh-switch ${safety ? 'on' : ''}`}
-              onClick={() => setSafety((v) => !v)}
-              aria-label="启动安全确认"
-            />
-          </div>
-        </div>
-
-        <div className="lh-sheet-actions">
-          <button className="lh-btn lh-btn-primary" onClick={handleSave}>
-            保存设置
-          </button>
-          <button className="lh-btn lh-btn-text" onClick={onClose}>
-            取消
-          </button>
         </div>
       </div>
     </div>
@@ -1109,15 +879,9 @@ const StopGlyph = (): React.JSX.Element => (
     <rect x="6" y="6" width="12" height="12" rx="2" />
   </svg>
 )
-const GearGlyph = (): React.JSX.Element => (
-  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-    <circle cx="12" cy="12" r="3" />
-    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-  </svg>
-)
 const MinGlyph = (): React.JSX.Element => (
-  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-    <rect x="5" y="5" width="14" height="14" rx="2" />
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+    <line x1="5" y1="12" x2="19" y2="12" strokeLinecap="round" />
   </svg>
 )
 const CloseGlyph = (): React.JSX.Element => (

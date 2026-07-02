@@ -1,4 +1,4 @@
-import { AIClient, AIClientConfig } from './ai-client'
+import { AIClient, AIClientConfig, WechatStatus } from './ai-client'
 import { ProviderAdapter, ProviderEvent, ProviderInput } from './session-types'
 import { mkdir, writeFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -13,6 +13,11 @@ export class LocalProvider implements ProviderAdapter {
 
   constructor(config: LocalProviderConfig) {
     this.aiClient = new AIClient(config.ai)
+  }
+
+  /** 微信界面状态（由 VLM 每次调用附带判定）变为异常时的回调。 */
+  setWechatStatusListener(cb: (status: WechatStatus) => void): void {
+    this.aiClient.setOnWechatStatusChange(cb)
   }
 
   async *run(input: ProviderInput): AsyncIterable<ProviderEvent> {

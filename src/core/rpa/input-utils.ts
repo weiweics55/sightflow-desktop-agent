@@ -699,7 +699,8 @@ export async function sendFriendRequestAction(
     await randomDelayIn(100, 180)
     await humanLikeClick()
   }
-  await delay(800)
+  // 点击确定后随机等待 5-10 秒再判断界面，给风控提示/加载留出真实反应时间
+  await randomDelayIn(5000, 10000)
 
   // 分析申请结果
   if (aiClient && appType) {

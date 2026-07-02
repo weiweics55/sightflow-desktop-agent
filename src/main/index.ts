@@ -5,8 +5,10 @@ import icon from '../../resources/icon.png?asset'
 import { checkAndRequestPermissions } from './permission'
 import { getInputSimulator } from '../core/rpa/input-simulator'
 import Store from 'electron-store'
-import { AIClient } from '../core/ai-client'
+import { AIClient, WechatStatus } from '../core/ai-client'
 import { DesktopDevice } from '../core/device'
+import { ProviderAdapter } from '../core/session-types'
+import { CrmClient } from '../core/crm/crm-client'
 import { RPADevice } from '../core/rpa-device'
 import { BoxSelectDevice } from '../core/box-select-device'
 import { RuntimeHost } from '../core/runtime-host'
@@ -1152,6 +1154,29 @@ app.on('before-quit', () => {
 
 // ── 引擎启动 / 暂停核心逻辑（IPC 与 Skill HTTP Server 共用） ──
 
+/**
+ * 把 VLM 每次调用附带判定的微信界面状态接到 CRM 上报 + 运行日志 + 自动停止——device
+ * （RPADevice）和 provider（LocalProvider）各自持有独立的 AIClient，两处都要接，才能
+ * 覆盖感知调用和回复生成调用。CRM 上报复用已有的 UI_ANOMALY_ALERT 事件码（此前定义了
+ * 但从未真正上报过）；界面异常是边沿触发（见 AIClient），单次异常只会停止一次。
+ */
+function wireWechatStatusReporting(
+  device: DesktopDevice,
+  provider: ProviderAdapter,
+  crm: CrmClient,
+  log: (type: 'thinking' | 'reply' | 'skip' | 'error', content: string) => void
+): void {
+  const onWechatStatus = (status: WechatStatus): void => {
+    void crm
+      .reportEvent('UI_ANOMALY_ALERT', { reason: status.reason, detectedAt: status.detectedAt })
+      .catch(() => {})
+    log('error', `微信状态异常${status.reason ? `：${status.reason}` : ''}，自动停止程序`)
+    void stopEngineCore('wechat_ui_anomaly')
+  }
+  device.setWechatStatusListener?.(onWechatStatus)
+  provider.setWechatStatusListener?.(onWechatStatus)
+}
+
 async function startEngineCore(rawConfig?: any): Promise<SkillStartResult> {
   if (runtime?.isRunning() || orchestrator?.isRunning) {
     return { ok: false, reason: 'already_running', message: '引擎已在运行中' }
@@ -1248,6 +1273,22 @@ async function startEngineCore(rawConfig?: any): Promise<SkillStartResult> {
         }
       })
 
+      // 自动化参数（单日好友上限/添加间隔/回复延迟）改由 CRM 下发，取代本地设置面板手填。
+      // 启动时拉取一次并缓存整个运行期；拉不到就阻止启动，不回退硬编码默认值。
+      const automationConfig = await crm.fetchAutomationConfig()
+      if (!automationConfig) {
+        return {
+          ok: false,
+          reason: 'crm_config_missing',
+          message: '无法从 CRM 获取自动化参数（单日好友上限/添加间隔/回复延迟），请先在 CRM 侧配置'
+        }
+      }
+      log(
+        'thinking',
+        `已从 CRM 获取自动化参数：单日上限${automationConfig.dailyAddLimit} / 添加间隔${automationConfig.addIntervalMin}分钟 / 回复延迟${automationConfig.replyDelaySec}秒`
+      )
+      wireWechatStatusReporting(device, provider, crm, log)
+
       // 自动模式独占设备：停掉 M1 手动调度器单例，避免双调度器抢占鼠标。
       await taskSchedulerInstance?.stop()
 
@@ -1257,7 +1298,7 @@ async function startEngineCore(rawConfig?: any): Promise<SkillStartResult> {
         store: getTaskStore(),
         crm,
         log,
-        getAutomation: () => normalizeSettings(settingsStore.store).automation
+        getAutomation: () => automationConfig
       })
 
       const startRes = await orchestrator.start()
@@ -1302,6 +1343,7 @@ async function startEngineCore(rawConfig?: any): Promise<SkillStartResult> {
       log: (m) => log('thinking', `[CRM] ${m}`),
       config: settings.crm
     })
+    wireWechatStatusReporting(device, provider, crmAssist, log)
     const assistedReplySink = async (text: string, dev: DesktopDevice): Promise<void> => {
       try {
         const shot = await dev.screenshot()

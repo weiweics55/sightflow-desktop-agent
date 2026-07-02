@@ -283,7 +283,7 @@
 /* 统计卡 */
 .lh-stats {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 10px;
   margin-bottom: 14px;
 }
@@ -303,6 +303,13 @@
   font-size: 12px;
   color: var(--lh-text-2);
   margin-top: 8px;
+}
+.lh-stat-clickable {
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+.lh-stat-clickable:hover {
+  transform: translateY(-2px);
 }
 
 /* 模式分段切换 */
@@ -411,25 +418,23 @@
   flex: 0 0 auto;
 }
 .lh-log-text {
-  color: var(--lh-text);
+  color: var(--lh-text-2);
+  font-size: 12px;
   word-break: break-word;
 }
 
 /* 底部操作栏 */
 .lh-bottom {
   display: flex;
+  justify-content: center;
   gap: 12px;
   padding: 6px 16px 16px;
 }
 .lh-bottom .lh-btn-start {
-  flex: 1.6;
+  width: 100%;
+  max-width: 260px;
   height: 56px;
   font-size: 17px;
-}
-.lh-bottom .lh-btn-settings {
-  flex: 1;
-  height: 56px;
-  font-size: 16px;
 }
 .lh-btn-start.running {
   background: linear-gradient(180deg, #ff6b6b, #f0524f);
@@ -460,6 +465,38 @@
   font-size: 18px;
   font-weight: 800;
   margin: 0 0 20px;
+}
+.lh-sheet-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.lh-sheet-head h2 {
+  margin: 0 0 20px;
+}
+.lh-sheet-close {
+  position: absolute;
+  right: 0;
+  top: -4px;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: none;
+  background: var(--lh-card-2);
+  color: var(--lh-text-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.lh-sheet-close svg {
+  width: 13px;
+  height: 13px;
+}
+.lh-sheet-close:hover {
+  background: #fff1f0;
+  color: var(--lh-red);
 }
 .lh-field {
   padding: 6px 0 18px;
@@ -506,8 +543,13 @@
   align-items: center;
   gap: 14px;
 }
-.lh-slider {
+.lh-slider-track {
   flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+.lh-slider {
+  width: 100%;
   -webkit-appearance: none;
   appearance: none;
   height: 6px;
@@ -535,6 +577,8 @@
 .lh-slider-ticks {
   display: flex;
   justify-content: space-between;
+  padding: 0 11px;
+  box-sizing: border-box;
   font-size: 12px;
   color: var(--lh-text-3);
   margin-top: 6px;
@@ -732,4 +776,58 @@
   font-size: 12px;
   cursor: pointer;
   color: var(--lh-primary);
+}
+
+/* 任务记录（统计卡点击弹层） */
+.lh-record-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 12px;
+}
+.lh-record-table th {
+  position: sticky;
+  top: 0;
+  background: #fff;
+  text-align: left;
+  font-weight: 600;
+  color: var(--lh-text-2);
+  padding: 6px 4px;
+  border-bottom: 1px solid var(--lh-line);
+}
+.lh-record-table td {
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--lh-line);
+  color: var(--lh-text);
+  vertical-align: middle;
+}
+.lh-record-table th:nth-child(1),
+.lh-record-table td:nth-child(1) {
+  width: 10%;
+}
+.lh-record-table th:nth-child(2),
+.lh-record-table td:nth-child(2) {
+  width: 16%;
+}
+.lh-record-table th:nth-child(3),
+.lh-record-table td:nth-child(3) {
+  width: 34%;
+}
+.lh-record-table th:nth-child(4),
+.lh-record-table td:nth-child(4) {
+  width: 16%;
+}
+.lh-record-table th:nth-child(5),
+.lh-record-table td:nth-child(5) {
+  width: 24%;
+}
+.lh-record-cell-content {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lh-record-cell-time {
+  font-size: 11px;
+  color: var(--lh-text-3);
+  white-space: nowrap;
 }

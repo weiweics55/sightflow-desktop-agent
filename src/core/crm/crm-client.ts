@@ -2,7 +2,7 @@
 // CRM 客户端接口 —— 对齐灵狐文档 D02 §6 / D04 外部接口规范。
 // 可插拔：本期默认走本地 MockCrmClient；配置了真实 baseUrl 时走 HttpCrmClient（占位实现）。
 
-import { TaskItem, TaskStatus } from '../tasks/task-types'
+import { TaskItem, TaskStatus, AutomationConfig } from '../tasks/task-types'
 import { CrmEvent } from '../linghu/events'
 
 export interface MessageAnalysisResult {
@@ -27,6 +27,12 @@ export interface HeartbeatSnapshot {
 }
 
 export interface CrmClient {
+  /**
+   * 拉取自动化运营参数（单日好友上限/添加间隔/回复延迟），取代本地设置面板手填。
+   * 取不到（CRM 未配置/连不上/内容不完整）时返回 null——调用方应阻止自动模式启动，
+   * 而不是静默回退到硬编码默认值。
+   */
+  fetchAutomationConfig(): Promise<AutomationConfig | null>
   /** 拉取待执行任务列表（CRM → 桌面端）。 */
   fetchPendingTasks(): Promise<TaskItem[]>
   /** 上传界面截图供 CRM 分析（桌面端 → CRM），返回服务端引用（URL / 本地路径）。 */
