@@ -75,8 +75,8 @@ interface AppSettings {
   capture: Partial<Record<AppType, PerAppCapture>>
   // 运行模式：auto = 全自动任务编排；assisted = 监控+回复循环（默认）
   operationMode: OperationMode
-  // CRM 后端配置（留空走本地 Mock）
-  crm: { baseUrl?: string; token?: string }
+  // CRM 后端配置（留空走本地 Mock）；company 为登录页填写的公司名称，仅本地保存展示用
+  crm: { baseUrl?: string; token?: string; company?: string }
   // 自动化运营参数（对应设计图「设置」面板）
   automation: {
     dailyAddLimit: number // 单日好友添加上限 5~30
@@ -1486,7 +1486,8 @@ function normalizeSettings(raw: any): AppSettings {
     operationMode: raw?.operationMode === 'assisted' ? 'assisted' : 'auto',
     crm: {
       baseUrl: typeof raw?.crm?.baseUrl === 'string' ? raw.crm.baseUrl : undefined,
-      token: typeof raw?.crm?.token === 'string' ? raw.crm.token : undefined
+      token: typeof raw?.crm?.token === 'string' ? raw.crm.token : undefined,
+      company: typeof raw?.crm?.company === 'string' ? raw.crm.company : undefined
     },
     automation: {
       dailyAddLimit: clampNumber(raw?.automation?.dailyAddLimit, 5, 30, 20),

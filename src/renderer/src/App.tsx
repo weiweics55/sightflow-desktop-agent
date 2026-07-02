@@ -147,7 +147,7 @@ interface AppSettings {
   defaultCaptureStrategy: CaptureStrategy
   capture: Partial<Record<AppType, PerAppCapture>>
   operationMode?: OperationMode
-  crm?: { baseUrl?: string; token?: string }
+  crm?: { baseUrl?: string; token?: string; company?: string }
   automation?: {
     dailyAddLimit: number
     addIntervalMin: number
@@ -275,7 +275,16 @@ const LogoMark = ({ size = 40 }: { size?: number }): React.JSX.Element => (
 function LoginView({ onLogin }: { onLogin: (account: string) => void }): React.JSX.Element {
   const [account, setAccount] = useState('sales_demo')
   const [password, setPassword] = useState('')
+  const [company, setCompany] = useState('')
   const [busy, setBusy] = useState(false)
+
+  // 回填上次保存的公司名称，避免每次都要重新输入。
+  useEffect(() => {
+    void (async () => {
+      const settings = (await window.electron?.invoke('settings:getAll')) as AppSettings | undefined
+      if (settings?.crm?.company) setCompany(settings.crm.company)
+    })()
+  }, [])
 
   const handleLogin = useCallback(async () => {
     if (!account.trim()) {
@@ -284,13 +293,15 @@ function LoginView({ onLogin }: { onLogin: (account: string) => void }): React.J
     }
     setBusy(true)
     try {
-      // CRM 为 Mock：登录仅做本地校验 + 记录账号，不做真实鉴权。
-      await window.electron?.invoke('settings:set', { crm: { token: account.trim() } })
+      // CRM 为 Mock：登录仅做本地校验 + 记录账号/公司名称，不做真实鉴权。
+      await window.electron?.invoke('settings:set', {
+        crm: { token: account.trim(), company: company.trim() }
+      })
       onLogin(account.trim())
     } finally {
       setBusy(false)
     }
-  }, [account, onLogin])
+  }, [account, company, onLogin])
 
   return (
     <div className="lh-login">
@@ -318,6 +329,16 @@ function LoginView({ onLogin }: { onLogin: (account: string) => void }): React.J
       </div>
 
       <div className="lh-login-form">
+        <div>
+          <label className="lh-label">公司名称</label>
+          <input
+            className="lh-input"
+            value={company}
+            onChange={(e) => setCompany(e.target.value)}
+            placeholder="公司名称"
+            disabled={busy}
+          />
+        </div>
         <div>
           <label className="lh-label">销售账号</label>
           <input
