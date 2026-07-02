@@ -379,7 +379,7 @@ function MainView({ account }: { account: string }): React.JSX.Element {
     mode: 'auto'
   })
   const [showSettings, setShowSettings] = useState(false)
-  const [_safetyConfirm, setSafetyConfirm] = useState(true)
+  const [safetyConfirm, setSafetyConfirm] = useState(true)
   const logRef = useRef<HTMLDivElement>(null)
 
   const addLog = useCallback((type: LogEntry['type'], content: string) => {
@@ -453,6 +453,14 @@ function MainView({ account }: { account: string }): React.JSX.Element {
       showToast('已停止', 'success')
       return
     }
+
+    if (safetyConfirm) {
+      const confirmed = window.confirm(
+        '确定要启动自动模式吗？\n启动后将自动检测未读消息并收发微信消息，请确认微信账号与聊天状态已准备好。'
+      )
+      if (!confirmed) return
+    }
+
     // 延迟 3 秒，给用户确认时间
     showToast('即将启动...', 'success')
     addLog('thinking', '准备启动，3 秒后开始执行...')
@@ -501,7 +509,7 @@ function MainView({ account }: { account: string }): React.JSX.Element {
       setStatus('error')
       showToast(result?.error || '启动失败', 'error')
     }
-  }, [status, mode, addLog])
+  }, [status, mode, addLog, safetyConfirm])
 
   const statusText = status === 'running' ? '运行中' : status === 'error' ? '已停止' : '等待中'
   const statusColor = status === 'running' ? 'var(--lh-green)' : status === 'error' ? 'var(--lh-red)' : 'var(--lh-orange)'
