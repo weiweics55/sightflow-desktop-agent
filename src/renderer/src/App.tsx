@@ -380,6 +380,7 @@ function MainView({ account }: { account: string }): React.JSX.Element {
   })
   const [showSettings, setShowSettings] = useState(false)
   const [safetyConfirm, setSafetyConfirm] = useState(true)
+  const [showStartConfirm, setShowStartConfirm] = useState(false)
   const logRef = useRef<HTMLDivElement>(null)
 
   const addLog = useCallback((type: LogEntry['type'], content: string) => {
@@ -446,21 +447,7 @@ function MainView({ account }: { account: string }): React.JSX.Element {
     [status, mode, addLog]
   )
 
-  const handleStartStop = useCallback(async () => {
-    if (status === 'running') {
-      await window.electron?.invoke('engine:stop')
-      setStatus('idle')
-      showToast('已停止', 'success')
-      return
-    }
-
-    if (safetyConfirm) {
-      const confirmed = window.confirm(
-        '确定要启动自动模式吗？\n启动后将自动检测未读消息并收发微信消息，请确认微信账号与聊天状态已准备好。'
-      )
-      if (!confirmed) return
-    }
-
+  const doStart = useCallback(async () => {
     // 延迟 3 秒，给用户确认时间
     showToast('即将启动...', 'success')
     addLog('thinking', '准备启动，3 秒后开始执行...')
@@ -509,7 +496,22 @@ function MainView({ account }: { account: string }): React.JSX.Element {
       setStatus('error')
       showToast(result?.error || '启动失败', 'error')
     }
-  }, [status, mode, addLog, safetyConfirm])
+  }, [addLog])
+
+  const handleStartStop = useCallback(async () => {
+    if (status === 'running') {
+      await window.electron?.invoke('engine:stop')
+      setStatus('idle')
+      showToast('已停止', 'success')
+      return
+    }
+
+    if (safetyConfirm) {
+      setShowStartConfirm(true)
+      return
+    }
+    await doStart()
+  }, [status, safetyConfirm, doStart])
 
   const statusText = status === 'running' ? '运行中' : status === 'error' ? '已停止' : '等待中'
   const statusColor = status === 'running' ? 'var(--lh-green)' : status === 'error' ? 'var(--lh-red)' : 'var(--lh-orange)'
@@ -612,6 +614,31 @@ function MainView({ account }: { account: string }): React.JSX.Element {
           onClose={() => setShowSettings(false)}
           onSafetyConfirmChange={setSafetyConfirm}
         />
+      )}
+
+      {showStartConfirm && (
+        <div className="lh-confirm-mask" onClick={() => setShowStartConfirm(false)}>
+          <div className="lh-confirm-dialog" onClick={(e) => e.stopPropagation()}>
+            <div className="lh-confirm-title">确定要启动自动模式吗？</div>
+            <div className="lh-confirm-body">
+              启动后将自动检测未读消息并收发微信消息，请确认微信账号与聊天状态已准备好。
+            </div>
+            <div className="lh-confirm-actions">
+              <button className="lh-btn lh-btn-ghost" onClick={() => setShowStartConfirm(false)}>
+                取消
+              </button>
+              <button
+                className="lh-btn lh-btn-primary"
+                onClick={() => {
+                  setShowStartConfirm(false)
+                  void doStart()
+                }}
+              >
+                确定启动
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   )

@@ -627,6 +627,59 @@
     transform: translateY(0);
   }
 }
+@keyframes lh-popin {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* 居中确认弹窗（如"启动安全确认"），与底部抽屉式 .lh-sheet 区分开 */
+.lh-confirm-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(40, 48, 66, 0.42);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 90;
+  animation: lh-fade 0.15s ease;
+}
+.lh-confirm-dialog {
+  width: 320px;
+  max-width: calc(100% - 48px);
+  background: #fff;
+  border-radius: 18px;
+  padding: 24px 22px 18px;
+  box-sizing: border-box;
+  box-shadow: var(--lh-shadow);
+  animation: lh-popin 0.18s ease;
+}
+.lh-confirm-title {
+  font-size: 17px;
+  font-weight: 800;
+  text-align: center;
+  margin-bottom: 10px;
+}
+.lh-confirm-body {
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--lh-text-2);
+  text-align: center;
+  margin-bottom: 20px;
+}
+.lh-confirm-actions {
+  display: flex;
+  gap: 10px;
+}
+.lh-confirm-actions .lh-btn {
+  flex: 1;
+  height: 44px;
+}
 
 /* 品牌徽标（设置/记忆窗口侧边栏复用） */
 .lh-brand-badge {
