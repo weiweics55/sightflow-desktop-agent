@@ -5,7 +5,7 @@
 // 检测微信/企微布局（聊天入口、联系人列表、输入框等）
 
 import { app } from 'electron'
-import { existsSync, mkdirSync, writeFileSync } from 'fs'
+import { mkdir, writeFile, readdir, unlink } from 'fs/promises'
 import { join } from 'path'
 import { AIClient } from '../ai-client'
 import { AppType, ScreenRect } from './types'
@@ -18,14 +18,36 @@ import {
   getActiveWindowInfo
 } from './window-utils'
 
-/** 调试用：把未读检测截图落盘，便于复盘 VLM 判断是否真的有未读标志。 */
-function saveDebugUnreadScreenshot(base64: string): void {
+// 保留最近 N 张调试截图，超出后清理最旧的，避免长时间运行无限堆积磁盘。
+const DEBUG_UNREAD_MAX_FILES = 200
+const DEBUG_UNREAD_PREFIX = 'unread_detect_'
+let debugUnreadDirEnsured = false
+
+async function pruneDebugUnreadDir(dir: string): Promise<void> {
+  const files = (await readdir(dir)).filter((f) => f.startsWith(DEBUG_UNREAD_PREFIX)).sort()
+  const excess = files.length - DEBUG_UNREAD_MAX_FILES
+  if (excess <= 0) return
+  await Promise.all(
+    files.slice(0, excess).map((f) => unlink(join(dir, f)).catch(() => undefined))
+  )
+}
+
+/**
+ * 调试用：把未读检测截图异步落盘（不阻塞检测流程），便于复盘 VLM 判断是否真的有
+ * 未读标志。目录只在进程内首次调用时确保存在一次；超过 `DEBUG_UNREAD_MAX_FILES`
+ * 张后清理最旧的文件。调用方不 await——这是旁路调试写入，不应拖慢感知主路径。
+ */
+async function saveDebugUnreadScreenshot(base64: string): Promise<void> {
   try {
     const dir = join(app.getPath('userData'), 'debug-unread')
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    if (!debugUnreadDirEnsured) {
+      await mkdir(dir, { recursive: true })
+      debugUnreadDirEnsured = true
+    }
     const data = base64.replace(/^data:image\/\w+;base64,/, '')
-    const file = join(dir, `unread_detect_${Date.now()}.jpg`)
-    writeFileSync(file, Buffer.from(data, 'base64'))
+    const file = join(dir, `${DEBUG_UNREAD_PREFIX}${Date.now()}.jpg`)
+    await writeFile(file, Buffer.from(data, 'base64'))
+    await pruneDebugUnreadDir(dir)
   } catch (err) {
     console.warn('[VisionUtils] 未读检测截图落盘失败:', err)
   }
@@ -1254,7 +1276,7 @@ export async function detectHandleableUnreadContact(
     const screenshotResult = await captureWechatWindow(appType)
     if (!screenshotResult.success || !screenshotResult.screenshotBase64) return null
 
-    saveDebugUnreadScreenshot(screenshotResult.screenshotBase64)
+    void saveDebugUnreadScreenshot(screenshotResult.screenshotBase64)
 
     const windowInfo = await getWindowInfo(appType, false)
     if (!windowInfo?.bounds || !windowInfo?.scaleFactor) return null

@@ -29,6 +29,8 @@ export interface TaskExecutorDeps {
   getAutomation?: () => AutomationConfig
   /** 可选：CRM 事件上报回调（由编排器注入）。 */
   reportEvent?: (event: CrmEvent, payload?: Record<string, unknown>) => Promise<void>
+  /** 可选：回复消息真正发送完成时的回调（由编排器注入，用于收紧未读去重冷却窗口）。 */
+  onReplySent?: (target: string) => void
 }
 
 export class TaskExecutor {
@@ -95,6 +97,9 @@ export class TaskExecutor {
         // 默认目标已在当前会话，直接发送。
         await device.sendMessage(p.message)
         await this.deps.reportEvent?.('REPLY_SENT', { message: p.message.slice(0, 80) })
+        // 回复真正发出后回调：让编排器把该联系人的未读去重冷却收紧到一个
+        // 精确的"刚发完"短窗口，而不是继续用入队时预估的整条流水线时长。
+        if (p.target) this.deps.onReplySent?.(p.target)
         return { success: true }
       }
 
@@ -117,6 +122,11 @@ export class TaskExecutor {
           return { success: false, message: r.error }
         }
 
+        // 发送收尾确认话术（预约详情）——与切换方向无关，只要提供了就发送。
+        if (p.appointmentDetail) {
+          await device.sendMessage(p.appointmentDetail)
+        }
+
         // 三连事件（REMARK_CHANGED_A_TO_R / APPOINTMENT_CONFIRMED / AI_HANDOVER_COMPLETE）
         // 对应的是「预约到店转人工」业务流程，仅在切到 R- 时上报；反向切换（测试用）不涉及该业务事件。
         if (newPrefix !== 'R') {
@@ -126,12 +136,6 @@ export class TaskExecutor {
         await this.deps.reportEvent?.('REMARK_CHANGED_A_TO_R', {
           leadId: p.leadId
         })
-
-        // 发送收尾确认话术（预约详情）
-        if (p.appointmentDetail) {
-          await device.sendMessage(p.appointmentDetail)
-        }
-
         await this.deps.reportEvent?.('APPOINTMENT_CONFIRMED', {
           leadId: p.leadId,
           detail: p.appointmentDetail

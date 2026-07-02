@@ -1,6 +1,6 @@
 import { clipboard } from 'electron'
 import { AppType } from './types'
-import { getWindowInfo } from './window-utils'
+import { getWindowInfo, getActiveWindowInfo } from './window-utils'
 import { getInputAreaFromCache } from './vision-utils'
 import { AIClient } from '../ai-client'
 import { RemarkPrefix } from '../linghu/remark'
@@ -131,8 +131,17 @@ export async function sendReplyByCoordsAction(
     robot.keyTap('enter')
     await randomDelayIn(200, 300)
 
-    // 点击输入框正上方的聊天记录区域，移除输入框的输入焦点状态
-    await humanLikeMove(x, y - 200)
+    // 点击输入框正上方的聊天记录区域，移除输入框的输入焦点状态。
+    // 按窗口顶边裁剪，避免矮窗口/自定义尺寸下点到窗口外面。
+    let clickAwayY = y - 200
+    const winInfo = await getActiveWindowInfo()
+    if (winInfo?.bounds && winInfo.display?.scaleFactor) {
+      const windowTop = IS_WINDOWS
+        ? winInfo.bounds.y * winInfo.display.scaleFactor
+        : winInfo.bounds.y
+      clickAwayY = Math.max(clickAwayY, windowTop + 40)
+    }
+    await humanLikeMove(x, clickAwayY)
     await randomDelayIn(100, 180)
     await humanLikeClick()
 
@@ -711,6 +720,41 @@ export async function sendFriendRequestAction(
 }
 
 /**
+ * 通用一步：截图 → VLM 定位一个 point → 转屏幕坐标 → 移动+点击 → 延迟。
+ * 供 switchRemarkToHumanAction 里多个"点一下再等一下"的 UI 步骤共用，避免每步
+ * 重复截图/取窗口信息/解析/零值判断的样板代码。
+ * @returns 点击的屏幕坐标；截图/窗口信息缺失或 VLM 未定位到目标时返回 null。
+ */
+async function vlmClickStep(
+  aiClient: AIClient,
+  prompt: string,
+  notFoundWarning: string,
+  postClickDelayMs: number
+): Promise<[number, number] | null> {
+  const { captureActiveWindow } = await import('./screenshot-utils')
+  const { getActiveWindowInfo } = await import('./window-utils')
+  const { parsePoint, pointToScreenCoords } = await import('./vision-utils')
+
+  const screenshot = await captureActiveWindow()
+  if (!screenshot.success || !screenshot.screenshotBase64) return null
+  const winInfo = await getActiveWindowInfo()
+  if (!winInfo?.bounds || !winInfo?.display?.scaleFactor) return null
+
+  const vlmResult = await aiClient.detectVision(prompt, screenshot.screenshotBase64)
+  const pt = parsePoint(vlmResult)
+  if (!pt || (pt[0] === 0 && pt[1] === 0)) {
+    console.warn(notFoundWarning)
+    return null
+  }
+  const coords = pointToScreenCoords(pt, winInfo.bounds, winInfo.display.scaleFactor)
+  await humanLikeMove(coords[0], coords[1])
+  await randomDelayIn(100, 180)
+  await humanLikeClick()
+  await delay(postClickDelayMs)
+  return coords
+}
+
+/**
  * Phase 5: 切换备注前缀（默认 A-→R-，预约到店转人工；也支持反向切换用于测试）。
  * 流程：先按当前备注 "{oldPrefix}-{leadId}" 找到并打开目标联系人会话
  *      → 点击聊天窗口顶部联系人名称 → 点击右侧信息面板头像弹出资料卡
@@ -726,6 +770,11 @@ export async function switchRemarkToHumanAction(
   newPrefix: RemarkPrefix = 'R',
   appType: AppType = 'wechat'
 ): Promise<boolean> {
+  if (oldPrefix === newPrefix) {
+    console.log('[remarkSwitch] oldPrefix 与 newPrefix 相同，无需切换，跳过', { leadId, oldPrefix })
+    return true
+  }
+
   const robot = getRobot()
   if (!robot) return false
 
@@ -767,110 +816,49 @@ export async function switchRemarkToHumanAction(
 
     // Step 1: 点击聊天窗口顶部的联系人名称，展开右侧信息面板
     console.log('[remarkSwitch] Step 1: 点击聊天窗口顶部联系人名称...')
-    const { captureActiveWindow } = await import('./screenshot-utils')
-    const { getActiveWindowInfo } = await import('./window-utils')
-    const { parsePoint, pointToScreenCoords } = await import('./vision-utils')
-
-    const screenshotHeader = await captureActiveWindow()
-    if (!screenshotHeader.success || !screenshotHeader.screenshotBase64) return false
-    const winInfoHeader = await getActiveWindowInfo()
-    if (!winInfoHeader?.bounds || !winInfoHeader?.display?.scaleFactor) return false
-
-    const promptHeader =
-      '微信聊天窗口顶部，联系人名称文字所在的位置（聊天标题栏）。用 <point>x,y</point> 返回名称文字中心坐标（0-1000归一化）。'
-    const vlmHeader = await aiClient.detectVision(promptHeader, screenshotHeader.screenshotBase64)
-    const headerNamePt = parsePoint(vlmHeader)
-    if (!headerNamePt || (headerNamePt[0] === 0 && headerNamePt[1] === 0)) {
-      console.warn('[remarkSwitch] 未检测到聊天窗口顶部联系人名称')
-      return false
-    }
-    const headerCoords = pointToScreenCoords(
-      headerNamePt,
-      winInfoHeader.bounds,
-      winInfoHeader.display.scaleFactor
+    const headerCoords = await vlmClickStep(
+      aiClient,
+      '微信聊天窗口顶部，联系人名称文字所在的位置（聊天标题栏）。用 <point>x,y</point> 返回名称文字中心坐标（0-1000归一化）。',
+      '[remarkSwitch] 未检测到聊天窗口顶部联系人名称',
+      1000
     )
-    await humanLikeMove(headerCoords[0], headerCoords[1])
-    await randomDelayIn(100, 180)
-    await humanLikeClick()
-    await delay(1000)
+    if (!headerCoords) return false
 
     // Step 2: 点击右侧信息面板中的联系人头像，弹出联系人资料卡
     console.log('[remarkSwitch] Step 2: 点击右侧联系人头像...')
-    const screenshot1 = await captureActiveWindow()
-    if (!screenshot1.success || !screenshot1.screenshotBase64) return false
-    const winInfo1 = await getActiveWindowInfo()
-    if (!winInfo1?.bounds || !winInfo1?.display?.scaleFactor) return false
-
-    const prompt1 =
-      '微信聊天窗口右侧信息面板（会话详情栏）中，顶部联系人头像的位置。用 <point>x,y</point> 返回头像中心坐标（0-1000归一化）。'
-    const vlm1 = await aiClient.detectVision(prompt1, screenshot1.screenshotBase64)
-    const avatarPt = parsePoint(vlm1)
-    if (!avatarPt || (avatarPt[0] === 0 && avatarPt[1] === 0)) {
-      console.warn('[remarkSwitch] 未检测到右侧联系人头像')
-      return false
-    }
-    const avatarCoords = pointToScreenCoords(
-      avatarPt,
-      winInfo1.bounds,
-      winInfo1.display.scaleFactor
+    const avatarCoords = await vlmClickStep(
+      aiClient,
+      '微信聊天窗口右侧信息面板（会话详情栏）中，顶部联系人头像的位置。用 <point>x,y</point> 返回头像中心坐标（0-1000归一化）。',
+      '[remarkSwitch] 未检测到右侧联系人头像',
+      1000
     )
-    await humanLikeMove(avatarCoords[0], avatarCoords[1])
-    await randomDelayIn(100, 180)
-    await humanLikeClick()
-    await delay(1000)
+    if (!avatarCoords) return false
 
     // Step 3: 点击弹出的联系人资料卡右上角「...」更多按钮
     console.log('[remarkSwitch] Step 3: 点击资料卡「...」更多按钮...')
-    const screenshot2 = await captureActiveWindow()
-    if (!screenshot2.success || !screenshot2.screenshotBase64) return false
-    const winInfo2 = await getActiveWindowInfo()
-    if (!winInfo2?.bounds || !winInfo2?.display?.scaleFactor) return false
-
-    const prompt2 =
-      '弹出的联系人资料卡右上角「...」更多选项按钮的位置。用 <point>x,y</point> 返回其中心坐标（0-1000归一化）。'
-    const vlm2 = await aiClient.detectVision(prompt2, screenshot2.screenshotBase64)
-    const moreBtnPt = parsePoint(vlm2)
-    if (!moreBtnPt || (moreBtnPt[0] === 0 && moreBtnPt[1] === 0)) {
-      console.warn('[remarkSwitch] 未检测到资料卡「...」按钮')
-      return false
-    }
-    const moreBtnCoords = pointToScreenCoords(
-      moreBtnPt,
-      winInfo2.bounds,
-      winInfo2.display.scaleFactor
+    const moreBtnCoords = await vlmClickStep(
+      aiClient,
+      '弹出的联系人资料卡右上角「...」更多选项按钮的位置。用 <point>x,y</point> 返回其中心坐标（0-1000归一化）。',
+      '[remarkSwitch] 未检测到资料卡「...」按钮',
+      600
     )
-    await humanLikeMove(moreBtnCoords[0], moreBtnCoords[1])
-    await randomDelayIn(100, 180)
-    await humanLikeClick()
-    await delay(600)
+    if (!moreBtnCoords) return false
 
     // Step 4: 在弹出菜单中点击「设置备注和标签」
     console.log('[remarkSwitch] Step 4: 查找设置备注和标签菜单项...')
-    const screenshot3 = await captureActiveWindow()
-    if (!screenshot3.success || !screenshot3.screenshotBase64) return false
-    const winInfo3 = await getActiveWindowInfo()
-    if (!winInfo3?.bounds || !winInfo3?.display?.scaleFactor) return false
-
-    const prompt3 =
-      '弹出菜单中「设置备注和标签」选项的位置。用 <point>x,y</point> 返回其中心坐标（0-1000归一化）。如果找不到返回 <point>0,0</point>。'
-    const vlm3 = await aiClient.detectVision(prompt3, screenshot3.screenshotBase64)
-    const remarkMenuPt = parsePoint(vlm3)
-    if (!remarkMenuPt || (remarkMenuPt[0] === 0 && remarkMenuPt[1] === 0)) {
-      console.warn('[remarkSwitch] 未找到设置备注和标签')
-      return false
-    }
-    const menuCoords = pointToScreenCoords(
-      remarkMenuPt,
-      winInfo3.bounds,
-      winInfo3.display.scaleFactor
+    const menuCoords = await vlmClickStep(
+      aiClient,
+      '弹出菜单中「设置备注和标签」选项的位置。用 <point>x,y</point> 返回其中心坐标（0-1000归一化）。如果找不到返回 <point>0,0</point>。',
+      '[remarkSwitch] 未找到设置备注和标签',
+      1000
     )
-    await humanLikeMove(menuCoords[0], menuCoords[1])
-    await randomDelayIn(100, 180)
-    await humanLikeClick()
-    await delay(1000)
+    if (!menuCoords) return false
 
     // Step 5: 在「设置备注和标签」窗口读取并修改备注名
     console.log('[remarkSwitch] Step 5: 读取并修改备注...')
+    const { captureActiveWindow } = await import('./screenshot-utils')
+    const { getActiveWindowInfo } = await import('./window-utils')
+    const { pointToScreenCoords } = await import('./vision-utils')
     const screenshot4 = await captureActiveWindow()
     if (!screenshot4.success || !screenshot4.screenshotBase64) return false
 

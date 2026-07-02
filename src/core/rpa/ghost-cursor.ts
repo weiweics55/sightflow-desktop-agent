@@ -233,10 +233,16 @@ export class GhostCursor {
   }
 
   async click(button: 'left' | 'right' = 'left'): Promise<void> {
-    if (button === 'right') {
-      await this.simulator.rightClick()
-    } else {
-      await this.simulator.leftClick()
+    try {
+      if (button === 'right') {
+        await this.simulator.rightClick()
+      } else {
+        await this.simulator.leftClick()
+      }
+    } catch (error) {
+      console.error('[GhostCursor] click 失败，降级为 RobotJS 直接点击:', error)
+      // 降级兜底：确保至少尝试点击一次，而不是让异常直接抛给调用方。
+      this.robot?.mouseClick(button)
     }
   }
 

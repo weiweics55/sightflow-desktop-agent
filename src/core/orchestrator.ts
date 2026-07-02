@@ -73,17 +73,23 @@ export class Orchestrator {
   private readonly heartbeat: HeartbeatService
   /** DB 感知源（sidecar）；null 表示降级走 VLM 视觉感知。 */
   private dbSource: MessageSource | null = null
-  /** VLM 兜底路径去重冷却：username → 上次处理完成的时间戳。
+  /** VLM 兜底路径去重冷却：username → 冷却到期的时间戳（而非"上次处理时间"，
+   * 避免每次检查都要重新用一个可能过期的时长去计算）。
    * 自己发送回复会让联系人列表变化，可能被下一轮 VLM 扫描误判成"仍未读"，
    * 短时间内跳过同一联系人的重复触发，避免死循环/重复处理。
    *
-   * 冷却时长不能是拍脑袋的固定值：从"核对通过"到"回复真正发出、联系人列表
-   * 因此变化"之间，还要经过 CRM 截图分析、任务排队(≤2s)、回复延迟
-   * (replyDelaySec，用户可配)、打字模拟、发送等步骤——每一步 VLM/CRM 调用
-   * 实测都可能有 2-7s 波动，叠加起来很容易超过一个固定的短冷却窗口，导致
-   * 冷却提前失效、误判复现。这里按「已配置的回复延迟 + 兜底缓冲」动态计算。 */
-  private readonly recentlyHandledUnread = new Map<string, number>()
+   * 两段式设置，而不是一次性套用一个大的静态时长：
+   * 1. 核对通过、刚决定要处理时（checkUnreadViaVlm）：先按「已配置的回复延迟 +
+   *    兜底缓冲」估算一个较长的冷却期——这只是兜底，防止 CRM 分析/排队/发送
+   *    期间同一联系人被重复入队；此时回复往往还没真正发出、列表也还没变化。
+   * 2. 回复真正发出后（TaskExecutor 的 onReplySent 回调）：把冷却收紧到一个
+   *    很短的"列表结算"窗口——从这一刻起才是列表真正因为我们自己的动作而
+   *    变化的时间点，没必要继续沿用第 1 步那个悲观的长估算，否则同一联系人
+   *    在这段时间内发来的真实新消息也会被冷却静默吞掉。 */
+  private readonly unreadCooldownExpiry = new Map<string, number>()
   private static readonly UNREAD_HANDLED_COOLDOWN_BUFFER_MS = 30000
+  /** 回复真正发出后的收紧窗口：只需盖住"列表视觉结算 + 下一轮轮询"这段时间。 */
+  private static readonly UNREAD_POST_SEND_SETTLE_MS = 8000
 
   private getUnreadHandledCooldownMs(): number {
     const replyDelaySec = this.opts.getAutomation?.().replyDelaySec ?? 3
@@ -94,7 +100,10 @@ export class Orchestrator {
     const executor = new TaskExecutor({
       getDevice: () => opts.device,
       getAutomation: opts.getAutomation,
-      reportEvent: (event, payload) => opts.crm.reportEvent(event, payload)
+      reportEvent: (event, payload) => opts.crm.reportEvent(event, payload),
+      onReplySent: (target) => {
+        this.unreadCooldownExpiry.set(target, Date.now() + Orchestrator.UNREAD_POST_SEND_SETTLE_MS)
+      }
     })
     this.scheduler = new TaskScheduler({
       store: opts.store,
@@ -368,12 +377,11 @@ export class Orchestrator {
 
     // 冷却闸门：刚处理过的联系人短时间内跳过，防止自己回复导致的列表变化
     // 被下一轮 VLM 扫描误判成"仍未读"，造成死循环重复点击/处理。
-    const lastHandledAt = this.recentlyHandledUnread.get(target.username)
-    const cooldownMs = this.getUnreadHandledCooldownMs()
-    if (lastHandledAt !== undefined && Date.now() - lastHandledAt < cooldownMs) {
+    const expiry = this.unreadCooldownExpiry.get(target.username)
+    if (expiry !== undefined && Date.now() < expiry) {
       this.log(
         'skip',
-        `联系人 "${label}" 刚处理过（冷却中，剩余 ${Math.ceil((cooldownMs - (Date.now() - lastHandledAt)) / 1000)}s），跳过重复触发`
+        `联系人 "${label}" 刚处理过（冷却中，剩余 ${Math.ceil((expiry - Date.now()) / 1000)}s），跳过重复触发`
       )
       return
     }
@@ -393,7 +401,9 @@ export class Orchestrator {
           return
         }
         this.log('thinking', `用户名核对通过: ${target.username}`)
-        this.recentlyHandledUnread.set(target.username, Date.now())
+        // 兜底冷却：先按悲观估算防止 CRM 分析/排队/回复延迟期间被重复入队；
+        // 回复真正发出后 onReplySent 回调会把它收紧成一个精确的短窗口。
+        this.unreadCooldownExpiry.set(target.username, Date.now() + this.getUnreadHandledCooldownMs())
       }
 
       // Step 5: 上传截图 + CRM 分析 + 生成回复任务
@@ -405,7 +415,8 @@ export class Orchestrator {
       if (analysis.replyText) {
         const task = createTask({
           type: 'reply_message',
-          payload: { message: analysis.replyText },
+          // 带上 target，供 TaskExecutor 的 onReplySent 回调精确收紧该联系人的冷却窗口。
+          payload: { target: target.username || undefined, message: analysis.replyText },
           appType: this.opts.appType,
           priority: TaskPriority.High
         })
