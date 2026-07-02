@@ -619,9 +619,11 @@ function MainView({ account }: { account: string }): React.JSX.Element {
       {showStartConfirm && (
         <div className="lh-confirm-mask" onClick={() => setShowStartConfirm(false)}>
           <div className="lh-confirm-dialog" onClick={(e) => e.stopPropagation()}>
-            <div className="lh-confirm-title">确定要启动自动模式吗？</div>
+            <div className="lh-confirm-title">确定要启动{OPERATION_MODE_LABELS[mode]}吗？</div>
             <div className="lh-confirm-body">
-              启动后将自动检测未读消息并收发微信消息，请确认微信账号与聊天状态已准备好。
+              {mode === 'auto'
+                ? '启动后将自动检测未读消息并收发微信消息，请确认微信账号与聊天状态已准备好。'
+                : '启动后将监控聊天变化并生成回复建议，需人工确认后才会发送，请确认微信账号与聊天状态已准备好。'}
             </div>
             <div className="lh-confirm-actions">
               <button className="lh-btn lh-btn-ghost" onClick={() => setShowStartConfirm(false)}>
