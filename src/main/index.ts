@@ -53,6 +53,9 @@ const StoreClass = typeof Store === 'function' ? Store : ((Store as any).default
 const FIXED_ARK_MODEL = 'doubao-seed-2-0-lite-260215'
 const FIXED_ARK_BASE_URL = 'https://ark.cn-beijing.volces.com/api/v3'
 
+// 微聊客户端登录后台
+const WECHAT_CLIENT_API_BASE_URL = 'http://192.168.110.10:8080'
+
 interface PerAppCapture {
   strategy: CaptureStrategy
   regions: BoxRegions | null
@@ -75,8 +78,16 @@ interface AppSettings {
   capture: Partial<Record<AppType, PerAppCapture>>
   // 运行模式：auto = 全自动任务编排；assisted = 监控+回复循环（默认）
   operationMode: OperationMode
-  // CRM 后端配置（留空走本地 Mock）；company 为登录页填写的公司名称，仅本地保存展示用
-  crm: { baseUrl?: string; token?: string; company?: string }
+  // CRM 后端配置（留空走本地 Mock）
+  crm: { baseUrl?: string; token?: string }
+  // 微聊登录后台（/openApi/wechatClient/login）返回的租户/用户身份，仅本地保存展示/回填用
+  auth: {
+    companyName?: string
+    wechatNo?: string
+    tenantId?: string
+    userId?: string
+    deviceStatus?: unknown
+  }
   // 自动化运营参数（对应设计图「设置」面板）
   automation: {
     dailyAddLimit: number // 单日好友添加上限 5~30
@@ -152,6 +163,7 @@ const settingsStore = new StoreClass({
     capture: {},
     operationMode: 'auto',
     crm: {},
+    auth: {},
     automation: {
       dailyAddLimit: 20,
       addIntervalMin: 10,
@@ -608,6 +620,10 @@ app.whenReady().then(async () => {
         ...current.crm,
         ...(data.crm || {})
       },
+      auth: {
+        ...current.auth,
+        ...(data.auth || {})
+      },
       automation: {
         ...current.automation,
         ...(data.automation || {})
@@ -617,6 +633,62 @@ app.whenReady().then(async () => {
     settingsStore.set(next as any)
     return { success: true }
   })
+
+  // ── 微聊客户端登录（真实后台，非 CRM Mock） ──
+  ipcMain.handle(
+    'auth:login',
+    async (
+      _event,
+      payload: { companyName: string; wechatNo: string; loginPassword: string }
+    ): Promise<{ success: boolean; error?: string; data?: Record<string, unknown> }> => {
+      let res: Response
+      try {
+        res = await fetch(`${WECHAT_CLIENT_API_BASE_URL}/openApi/wechatClient/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        })
+      } catch (e: unknown) {
+        const message = e instanceof Error ? e.message : String(e)
+        return { success: false, error: `无法连接登录服务：${message}` }
+      }
+
+      if (!res.ok) {
+        return { success: false, error: `登录接口请求失败（HTTP ${res.status}）` }
+      }
+
+      let body: {
+        code?: number
+        success?: boolean
+        data?: { tenantId?: string; userId?: string; deviceStatus?: unknown }
+        msg?: string
+      }
+      try {
+        body = await res.json()
+      } catch {
+        return { success: false, error: '登录接口返回内容无法解析' }
+      }
+
+      if (body.code !== 200 || !body.success) {
+        return { success: false, error: body.msg || '登录失败' }
+      }
+
+      const current = normalizeSettings(settingsStore.store)
+      settingsStore.set({
+        ...current,
+        auth: {
+          ...current.auth,
+          companyName: payload.companyName,
+          wechatNo: payload.wechatNo,
+          tenantId: body.data?.tenantId,
+          userId: body.data?.userId,
+          deviceStatus: body.data?.deviceStatus
+        }
+      } as any)
+
+      return { success: true, data: body.data }
+    }
+  )
 
   ipcMain.handle('provider:installFromUrl', async (_event, manifestUrl: string) => {
     try {
@@ -1486,8 +1558,14 @@ function normalizeSettings(raw: any): AppSettings {
     operationMode: raw?.operationMode === 'assisted' ? 'assisted' : 'auto',
     crm: {
       baseUrl: typeof raw?.crm?.baseUrl === 'string' ? raw.crm.baseUrl : undefined,
-      token: typeof raw?.crm?.token === 'string' ? raw.crm.token : undefined,
-      company: typeof raw?.crm?.company === 'string' ? raw.crm.company : undefined
+      token: typeof raw?.crm?.token === 'string' ? raw.crm.token : undefined
+    },
+    auth: {
+      companyName: typeof raw?.auth?.companyName === 'string' ? raw.auth.companyName : undefined,
+      wechatNo: typeof raw?.auth?.wechatNo === 'string' ? raw.auth.wechatNo : undefined,
+      tenantId: typeof raw?.auth?.tenantId === 'string' ? raw.auth.tenantId : undefined,
+      userId: typeof raw?.auth?.userId === 'string' ? raw.auth.userId : undefined,
+      deviceStatus: raw?.auth?.deviceStatus
     },
     automation: {
       dailyAddLimit: clampNumber(raw?.automation?.dailyAddLimit, 5, 30, 20),

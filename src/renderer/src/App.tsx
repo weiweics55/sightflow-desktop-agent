@@ -147,7 +147,14 @@ interface AppSettings {
   defaultCaptureStrategy: CaptureStrategy
   capture: Partial<Record<AppType, PerAppCapture>>
   operationMode?: OperationMode
-  crm?: { baseUrl?: string; token?: string; company?: string }
+  crm?: { baseUrl?: string; token?: string }
+  auth?: {
+    companyName?: string
+    wechatNo?: string
+    tenantId?: string
+    userId?: string
+    deviceStatus?: unknown
+  }
   automation?: {
     dailyAddLimit: number
     addIntervalMin: number
@@ -273,35 +280,49 @@ const LogoMark = ({ size = 40 }: { size?: number }): React.JSX.Element => (
 )
 
 function LoginView({ onLogin }: { onLogin: (account: string) => void }): React.JSX.Element {
-  const [account, setAccount] = useState('sales_demo')
+  const [account, setAccount] = useState('')
   const [password, setPassword] = useState('')
   const [company, setCompany] = useState('')
   const [busy, setBusy] = useState(false)
 
-  // 回填上次保存的公司名称，避免每次都要重新输入。
+  // 回填上次登录成功保存的公司名称/账号，避免每次都要重新输入。
   useEffect(() => {
     void (async () => {
       const settings = (await window.electron?.invoke('settings:getAll')) as AppSettings | undefined
-      if (settings?.crm?.company) setCompany(settings.crm.company)
+      if (settings?.auth?.companyName) setCompany(settings.auth.companyName)
+      if (settings?.auth?.wechatNo) setAccount(settings.auth.wechatNo)
     })()
   }, [])
 
   const handleLogin = useCallback(async () => {
+    if (!company.trim()) {
+      showToast('请输入公司名称', 'error')
+      return
+    }
     if (!account.trim()) {
       showToast('请输入销售账号', 'error')
       return
     }
+    if (!password.trim()) {
+      showToast('请输入登录密码', 'error')
+      return
+    }
     setBusy(true)
     try {
-      // CRM 为 Mock：登录仅做本地校验 + 记录账号/公司名称，不做真实鉴权。
-      await window.electron?.invoke('settings:set', {
-        crm: { token: account.trim(), company: company.trim() }
-      })
+      const result = (await window.electron?.invoke('auth:login', {
+        companyName: company.trim(),
+        wechatNo: account.trim(),
+        loginPassword: password
+      })) as { success: boolean; error?: string } | undefined
+      if (!result?.success) {
+        showToast(result?.error || '登录失败', 'error')
+        return
+      }
       onLogin(account.trim())
     } finally {
       setBusy(false)
     }
-  }, [account, company, onLogin])
+  }, [account, company, password, onLogin])
 
   return (
     <div className="lh-login">
